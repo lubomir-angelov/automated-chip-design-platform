@@ -16,6 +16,7 @@ make install   # .venv with pinned dependencies (needs uv)
 make check     # ruff lint + format check, mypy --strict, pytest
 make demo          # synthetic multi-die: calibrate, hold out dies, check a spec
 make ubc-analysis  # real data: UBC SiP-variability chip (371 rings, 68 MB download)
+make ubc-wafer-analysis  # real data: IME wafer, 2074 rings on 34 dies (489 MB download)
 
 make install-layout  # adds the CORNERSTONE PDK / GDS stack (optional, ~200 packages)
 make layout-demo     # CORNERSTONE Si220 ring GDS + manifest with model prediction
@@ -24,13 +25,18 @@ make design-demo     # max-yield radius/gap for a spec, plus its checked layout
 
 The demo uses **synthetic** spectra only; its output is not a measured
 result. The UBC data was fabricated by IME A*STAR (not CORNERSTONE); results
-and findings are in the implementation plan, step 7. Outputs go to
-`experiments/` (`devices.parquet`, `holdout.json`, `compliance.parquet`).
+and findings are in the implementation plan, steps 7–8. Outputs go to
+`experiments/` (`devices.parquet`, `holdout.json`, `compliance.parquet`;
+`modes.parquet` and `variability.json` from `variability`). Set `WORKERS=N`
+to spread the per-device analysis over N processes.
 
 ```bash
-photonic-eng ingest-ubc ARCHIVE.zip --registry DIR
+photonic-eng ingest-ubc ARCHIVE.zip --registry DIR [--second-run]
 photonic-eng analyze --registry DIR --dataset NAME --output DIR \
-    [--tile-mm 2] [--dispersion] [--spec configs/specs/....json]
+    [--tile-mm 2] [--dispersion] [--spec configs/specs/....json] \
+    [--usable-band-db 12] [--workers 8]
+photonic-eng variability --registry DIR --dataset NAME --output DIR \
+    [--repeat-dataset NAME] [--spec ...] [--tile-mm 2] [--workers 8]
 photonic-eng layout-ring --radius-um 10 --gap-um 0.27 --output DIR \
     [--coupling-length-um 4] [--straight-length-um 0.6]
 photonic-eng design-ring --spec configs/specs/cornerstone_ring_design.json \

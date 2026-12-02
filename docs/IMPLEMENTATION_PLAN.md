@@ -48,7 +48,7 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 | 5 | Model calibration with uncertainty | `optimization/calibration.py` | P0 | ✅ |
 | 6 | Verification and specification compliance | `verification/`, `pipeline.py` | P0 | ✅ |
 | 7 | UBC SiP-variability adapter (real data) | `characterization/ubc_sip_variability.py` | P0 | ✅ |
-| 8 | Cross-die variability analysis | `optimization/variability.py` | P1 | ⬜ |
+| 8 | Cross-die variability analysis | `optimization/variability.py` | P1 | ✅ |
 | 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ✅ |
 | 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ✅ |
 | 11 | Benchmarks, HTML reports, reproducibility | `benchmarks/`, `reports/`, `cli.py` | P0 | ⬜ |
@@ -201,23 +201,124 @@ Open issues:
 - Absolute `n_eff` is a prior-dependent branch; only `n_eff` mod λ0/L is
   measured.
 
-### 8. Cross-die variability analysis
+Update from step 8:
+- The first open issue was answered: no model can place λ_res within a
+  linewidth, because the device-scale nugget is 6–11 linewidths.
+- With `--usable-band-db 12` (now in `make ubc-analysis`), 370/371
+  devices characterise (was 366). Held-out tile reductions are n_g 87 %,
+  Q 53 %, self-coupling 18 % and resonance detuning 25 %. **Loss is 49 %
+  (was 51 %),** within the 4 dB/cm loss repeatability.
 
-- **Consistent mode assignment across devices** via the n_g–λ_res
-  correlation (OFC 2014 method), so resonance wavelengths are comparable
-  chip-wide.
-- Spatial model of λ_res, n_g and Q on chip 10 (distance-correlated, e.g.
-  Gaussian process on x/y), validated on held-out tiles: success means
-  predicting λ_res within a linewidth, which also makes held-out spectral
-  RMS meaningful.
-- Cross-die: the OE 2017 dataset `IME_A4_2015_02` (2074 racetracks on 34
-  dies, 489 MB) — a different design, so it needs its own nominal design
-  from the paper. Dies then become the held-out unit.
-- Yield estimate for a `DeviceSpec`: the Monte Carlo machinery exists in
-  step 10 (`inverse_design.sample_figures`, `pass_mask`). What step 8 adds
-  is measured spreads (σ of n_g, loss, coupling, λ_res per die and
-  chip-wide) to replace the assumed `ProcessVariation`. Those spreads come
-  from IME data, so they are evidence of method, not CORNERSTONE numbers.
+### 8. Cross-die variability analysis ✅
+
+- **Data:** OE 2017 wafer `IME_A4_2015_02` (`make ubc-wafer-data`, 489 MB,
+  SHA-256 checked). It has 2074 racetracks on 34 dies, 61 per die, with
+  in-die layout coordinates. It is the same design as chip 10 (R = 12 µm,
+  Lc = 4.5 µm, gap 200 nm, 500 × 220 nm), so it uses the same nominal
+  design. A second run re-measured dies 2, 3, 5 and 6. The runs are
+  separate datasets. The archive has no die-to-wafer position map.
+- **Usable band** (`--usable-band-db 12`): the wafer sweeps 1480–1580 nm,
+  past the coupler passband, into the noise floor. Analysing only where the
+  envelope is within 12 dB of its peak took characterisation from 86.3 %
+  to 99.2 % (10–15 dB is a plateau). Chip 10 went from 98.7 % to 99.7 %.
+- **Robustness:**
+  - A non-finite fit Jacobian (a·t → 1 on a noise dip) now gives NaN
+    covariance instead of an SVD crash.
+  - A dip fit that fails numerically is skipped.
+  - A spectrum too short to normalise is a per-device error.
+  - Each of these had aborted a whole batch.
+- **Speed:** `--workers N` runs devices in spawned processes with
+  single-threaded BLAS. 2074 devices took 21 s with 16 workers, against
+  9.5 min threaded serially. The results do not depend on N (tested).
+- `optimization/variability.py`, `photonic-eng variability`,
+  `make ubc-wafer-analysis`:
+  - **Mode assignment** (OFC 2014 / OE 2017): remove the width-induced
+    λ–n_g line to get λ′, find the mode cluster centre as a circular mean
+    on the FSR, and keep each device's resonance nearest it. Centring on the
+    nominal 1544.25 nm instead split the wafer across two modes (its
+    cluster sits 2.9 nm lower, near the FSR/2 boundary).
+  - **Δw, Δh** with the paper's sensitivities (Eq. 4), flagged outside
+    its validated ±20 / ±10 nm range.
+  - **Variance components** (between and within die), and a semivariogram.
+  - **Spatial model:** a Gaussian process (exponential kernel plus nugget),
+    with the kernel shared across dies, scored on 2 mm held-out tiles.
+  - **Monte Carlo yield:** normal in (n_g, ln loss, t) on training dies,
+    checked on held-out dies.
+  - **Repeatability** between the two runs.
+
+#### Findings (2 Dec 2026)
+
+Width and height deviations, against the paper's Table 1 (core 80 % of
+the mode window, 1679 devices):
+
+| | This work | OE 2017 |
+| --- | --- | --- |
+| Δw | 7.74 ± 4.40 nm | 7.71 ± 3.86 nm |
+| Δh | −1.59 ± 0.81 nm | −1.72 ± 1.32 nm |
+| Die 20 Δw range | 3.8 … 9.2 nm | 3.2 … 9.1 nm |
+| Die 20 Δh range | −2.7 … −1.0 nm | −3.0 … −0.4 nm |
+
+The means agree. The spreads differ in opposite directions, plausibly
+because our n_g comes from a multi-resonance fit rather than one FSR.
+
+Wafer, between-die σ against within-die σ:
+
+| Quantity | Between die | Within die |
+| --- | --- | --- |
+| λ_res | 2.81 nm | 1.57 nm |
+| n_g | 0.0073 | 0.0031 |
+| Δw | 4.4 nm | 1.9 nm |
+| Δh | 0.82 nm | 0.68 nm |
+
+Most variation is between dies.
+
+Spatial model on held-out 2 mm tiles, mean absolute λ_res error:
+
+| | Global mean | Die mean | GP | GP 95 % coverage |
+| --- | --- | --- | --- | --- |
+| Wafer | 2.42 nm | 1.11 nm | **0.68 nm** | 0.953 |
+| Chip 10 | 2.77 nm | — | **1.20 nm** | 0.924 |
+
+The fitted correlation length is 4.6 mm on the wafer, inside the 4–5 mm
+range the literature reports for IME 248 nm processes (OE 2017, Table 3).
+
+Repeatability (161 devices measured in both runs):
+- λ_res: 3 pm, after a per-die offset of up to 0.13 nm (stage
+  temperature).
+- n_g: 0.0007; t: 0.004.
+- **Loss: 4.1 dB/cm.**
+
+Held-out **dies** (wafer, 24 train / 10 test), calibrated against nominal:
+n_g −67 %, loss −58 %, Q −74 %, t −46 %.
+
+Yield of `ubc_racetrack_check.json` (Q ≥ 11k, ER ≥ 8 dB):
+- Predicted 37.7 %; the training dies observe 39.6 %.
+- Held-out dies observe 30.8 ± 5.7 % (die-clustered). Across 5 splits the
+  gap is 0.0–2.5 standard errors.
+- A per-device binomial error (± 1.9 %) would understate the uncertainty,
+  since most variation is between dies.
+
+What this changes:
+
+1. **"Predict λ_res within a linewidth" is not achievable on these
+   chips.** Neighbours 60–250 µm apart differ by ≈ 1.1–1.3 nm RMS. That is
+   a nugget of σ ≈ 0.73 nm on both datasets, 6–11 linewidths and 250× the
+   3 pm repeatability, so it is fabrication variation, not noise. The GP
+   reaches the nugget (0.68 nm MAE) with calibrated intervals. Only
+   20 % (wafer) and 5 % (chip 10) of held-out devices land within a
+   linewidth. Held-out spectral RMS therefore stays worse than nominal and
+   is not a useful metric for resonance position. Designs must budget a
+   tuning range of a few nm.
+2. **Loss is the least reliable fitted parameter.** Its 4.1 dB/cm
+   repeatability is a third of the held-out error. Measured loss spreads
+   overstate fabrication spread.
+3. **Chip 10 extrapolates the geometry model.** Chip 10 (n_g 4.250 against
+   4.175 on the wafer) maps to Δw ≈ −32 nm, outside the validated
+   ±20 nm. Its Δw and Δh are flagged, not reported as widths; its λ_res
+   statistics stand.
+4. For step 10: the wafer's σ(Δw) is 4.7 nm in total and 1.9 nm within a
+   die, against the 10 nm gap σ assumed for CORNERSTONE. These are IME
+   numbers, so they show the method and are not CORNERSTONE statistics.
 
 ### 9. CORNERSTONE PDK + GDSFactory ring cell ✅
 
@@ -317,9 +418,9 @@ Limits:
 | ------ | ------ | ----------- |
 | Real dataset ingested | ≥ 1 | step 7 |
 | Device families | 1 (MRR) | steps 1–5 |
-| Characterisation success | ≥ 95 % eligible spectra | steps 4, 7 |
-| Calibration error reduction | ≥ 50 % vs nominal, held-out | steps 5–6 |
-| Statistical evaluation | held-out devices/dies | step 6 |
+| Characterisation success | ≥ 95 % eligible spectra | steps 4, 7, 8 |
+| Calibration error reduction | ≥ 50 % vs nominal, held-out | steps 5–6, 8 |
+| Statistical evaluation | held-out devices/dies | steps 6, 8 |
 | Uncertainty | parameter 95 % CIs | step 5 |
 | Reproducibility | same config ⇒ same results within tolerance | step 11 |
 | Layout | ≥ 1 PDK-based GDSII | step 9 |
@@ -330,12 +431,12 @@ Limits:
 | Period | Steps | Status |
 | ------ | ----- | ------ |
 | 29 Nov – 6 Dec | 0–7 | ✅ done 2 Dec |
-| 7–13 Dec | 8 | ⬜ |
+| 7–13 Dec | 8 | ✅ done 2 Dec |
 | 14–20 Dec | 9–10 | ✅ done 2 Dec |
 | 21–27 Dec | 11 | ⬜ |
 | 28 Dec – 2 Jan | 12, 13 draft | ⬜ |
 | 3–4 Jan | 13, submission | ⬜ |
 
 Steps 9–10 were done before step 8, on branch
-`feature/gds_pdk_design_integration`, because the layout and design half of
-the loop did not depend on it. Step 8 is next, then step 11.
+`feature/gds_pdk_design_integration`. Step 8 followed on
+`feature/variability`. Step 11 is next.

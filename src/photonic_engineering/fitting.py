@@ -10,7 +10,9 @@ def parameter_covariance(result: OptimizeResult) -> NDArray[np.float64]:
 
     ``s²`` is the residual variance, so the estimate assumes independent,
     homoscedastic residuals and a locally linear model. Parameters the data
-    cannot constrain get large variances instead of an error.
+    cannot constrain get large variances instead of an error. A non-finite
+    Jacobian (a fit driven to a singular edge of its model, e.g. a·t → 1 on
+    a noise feature) gives an all-NaN covariance: "not estimable".
 
     Raises:
         ValueError: There are no residual degrees of freedom.
@@ -22,6 +24,8 @@ def parameter_covariance(result: OptimizeResult) -> NDArray[np.float64]:
         raise ValueError(
             f"{n_samples} samples cannot constrain {n_params} parameters."
         )
+    if not np.isfinite(jacobian).all():
+        return np.full((n_params, n_params), np.nan)
     residual_variance = 2 * float(result.cost) / dof
     covariance: NDArray[np.float64] = (
         np.linalg.pinv(jacobian.T @ jacobian) * residual_variance

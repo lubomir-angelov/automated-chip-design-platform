@@ -9,9 +9,20 @@ Each archive holds one chip: ``<chip>_*/outputAlignGC1_Ring_x<X>_y<Y>.mat``
 with ``wavelengths`` (m) and ``power_matrix`` (dBm, one column per detector
 channel). Channel 1 is the through port; channel 2 is near the noise floor.
 X and Y are on-chip positions in µm.
+
+The wafer archive ``IME_A4_2015_02`` (Z. Lu et al., "Performance prediction
+for silicon photonics integrated circuits with layout-dependent correlated
+manufacturing variability", Opt. Express 25, 9712 (2017)) holds the same
+racetrack design on 34 dies of a 200 mm, 248 nm DUV IME wafer, 61 devices
+per die: ``IME_A4_2015_02/[second measurement run/]die<N>/<time>/
+yield_TERing_R12um_g200nm_Lc4_5um_<id>.mat`` with ``scandata.wavelength``
+(m), ``scandata.power`` (dBm, through port) and ``metadata`` (layout x/y
+within the die in µm, timestamp). The die's position on the wafer is not in
+the archive. The second run re-measured dies 2, 3, 5 and 6 two weeks later.
 """
 
 import io
+import logging
 import re
 import zipfile
 from collections.abc import Iterator
@@ -28,6 +39,8 @@ from photonic_engineering.experimental_registry.models import (
     ProcessProvenance,
     Spectrum,
 )
+
+logger = logging.getLogger(__name__)
 
 DATASET_PREFIX = "ubc-sip-variability"
 
@@ -61,6 +74,18 @@ DESIGN: dict[str, float] = {
 }
 
 _THROUGH_CHANNEL = 0
+WAFER = "IME_A4_2015_02"
+
+WAFER_PROCESS = ProcessProvenance(
+    foundry="IME A*STAR",
+    platform="SOI 220 nm, 500 nm strip waveguide, 248 nm DUV, 200 mm wafer",
+)
+
+_WAFER_MEMBER = re.compile(
+    rf"^{WAFER}/(?P<second>second measurement run/)?(?P<die>die\d+)/[^/]+/"
+    r"yield_TERing_R12um_g200nm_Lc4_5um_(?P<id>\d+)\.mat$"
+)
+
 _CHIP_PATTERN = re.compile(r"^(?P<wafer>.+)-(?P<die>chip\d+)")
 _DEVICE_PATTERN = re.compile(
     r"/(?P<name>outputAlignGC1_Ring_x(?P<x>[-\d.]+)_y(?P<y>[-\d.]+))\.mat$"
@@ -140,3 +165,91 @@ def _file_creation_time(raw: bytes) -> datetime | None:
         return None
     text = " ".join(match["date"].decode().split())
     return datetime.strptime(text, "%a %b %d %H:%M:%S %Y")
+
+
+def read_wafer_archive(
+    archive: Path, second_run: bool = False
+) -> Iterator[tuple[Spectrum, MeasurementMetadata]]:
+    """Yields every racetrack spectrum of one measurement run of the wafer.
+
+    Reads members in memory; nothing is extracted to disk. A device measured
+    more than once in the same run keeps its latest measurement.
+
+    Args:
+        archive: ``IME_A4_2015_02.zip``.
+        second_run: Read the re-measurement of dies 2, 3, 5 and 6 instead of
+            the main run. The runs are separate datasets, so repeats never
+            mix with the first measurement.
+
+    Raises:
+        ValueError: No member of the requested run follows the layout.
+    """
+    run = "run2" if second_run else "run1"
+    with zipfile.ZipFile(archive) as bundle:
+        latest: dict[tuple[str, str], tuple[datetime, str, bytes]] = {}
+        for member in sorted(bundle.namelist()):
+            match = _WAFER_MEMBER.match(member)
+            if match is None or bool(match["second"]) != second_run:
+                continue
+            raw = bundle.read(member)
+            measured_at = _file_creation_time(raw) or datetime.min
+            key = (match["die"], match["id"])
+            if key in latest:
+                logger.info(
+                    "%s %s measured twice in %s; keeping the later one",
+                    *key,
+                    run,
+                )
+                if latest[key][0] >= measured_at:
+                    continue
+            latest[key] = (measured_at, member, raw)
+    if not latest:
+        raise ValueError(f"{archive.name}: no {run} spectra in {WAFER}/.")
+    for (die, device_id), (measured_at, member, raw) in sorted(
+        latest.items(), key=lambda item: (int(item[0][0][3:]), item[0][1])
+    ):
+        spectrum, x_um, y_um = _wafer_spectrum(raw, member)
+        yield (
+            spectrum,
+            MeasurementMetadata(
+                dataset=f"{DATASET_PREFIX}/{WAFER}/{run}",
+                process=WAFER_PROCESS,
+                device=DeviceIdentity(
+                    wafer=WAFER,
+                    die=die,
+                    device=f"racetrack_{device_id}",
+                    x_um=x_um,
+                    y_um=y_um,
+                ),
+                source_file=f"{archive.name}:{member}",
+                polarization="TE",
+                measured_at=None
+                if measured_at == datetime.min
+                else measured_at,
+                nominal_design=DESIGN,
+            ),
+        )
+
+
+def _wafer_spectrum(raw: bytes, member: str) -> tuple[Spectrum, float, float]:
+    """Spectrum and in-die layout position (µm) of one wafer MAT file."""
+    content = scipy.io.loadmat(
+        io.BytesIO(raw), squeeze_me=True, struct_as_record=False
+    )
+    try:
+        scan, meta = content["scandata"], content["metadata"]
+        wavelength_m = np.asarray(scan.wavelength, dtype=np.float64)
+        power = np.asarray(scan.power, dtype=np.float64)
+        x_um, y_um = float(meta.gds_x_coord), float(meta.gds_y_coord)
+    except (KeyError, AttributeError) as error:
+        raise ValueError(f"{member}: missing field {error}.") from error
+    if power.shape != wavelength_m.shape:
+        raise ValueError(
+            f"{member}: power shape {power.shape} does not match "
+            f"wavelength shape {wavelength_m.shape}."
+        )
+    return (
+        Spectrum(wavelength_m * 1e9, power, PowerUnit.DBM),
+        x_um,
+        y_um,
+    )

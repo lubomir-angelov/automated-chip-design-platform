@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.polynomial import Polynomial
 from numpy.typing import NDArray
+from scipy.ndimage import percentile_filter
 
 from photonic_engineering.experimental_registry.models import (
     PowerUnit,
@@ -41,6 +42,52 @@ def power_db(spectrum: Spectrum) -> NDArray[np.float64]:
     if (spectrum.power <= 0).any():
         raise ValueError("Linear power must be positive to convert to dB.")
     return 10 * np.log10(spectrum.power)
+
+
+def usable_band(
+    spectrum: Spectrum, max_drop_db: float, window_nm: float = 3.0
+) -> tuple[Spectrum, str]:
+    """Keeps the contiguous band where the envelope is within ``max_drop_db``.
+
+    A sweep wider than the grating-coupler passband reaches the detector
+    noise floor at its edges. A polynomial envelope cannot follow that
+    roll-off, and noise there is detected as resonance dips. The envelope
+    is the 90th percentile of the power in dB over ``window_nm``: wider than
+    a resonance dip, so dips are ignored, and robust to noise spikes. The
+    band runs outwards from the envelope maximum. The raw spectrum is not
+    modified.
+
+    Returns:
+        The trimmed spectrum (sorted by wavelength) and a description of
+        the trimming for the preprocessing record.
+
+    Raises:
+        ValueError: ``max_drop_db`` is not positive.
+    """
+    if max_drop_db <= 0:
+        raise ValueError(f"max_drop_db must be positive; got {max_drop_db}.")
+    order = np.argsort(spectrum.wavelength_nm, kind="stable")
+    wavelength = spectrum.wavelength_nm[order]
+    level_db = power_db(spectrum)[order]
+    step_nm = float(np.median(np.diff(wavelength)))
+    size = max(1, round(window_nm / step_nm))
+    envelope = percentile_filter(level_db, 90, size=size, mode="nearest")
+    peak = int(np.argmax(envelope))
+    outside = envelope < envelope[peak] - max_drop_db
+    below = np.flatnonzero(outside[:peak])
+    above = np.flatnonzero(outside[peak:])
+    start = int(below[-1]) + 1 if below.size else 0
+    stop = peak + int(above[0]) if above.size else wavelength.size
+    trimmed = Spectrum(
+        wavelength[start:stop],
+        spectrum.power[order][start:stop],
+        spectrum.power_unit,
+    )
+    description = (
+        f"usable band {wavelength[start]:.2f}-{wavelength[stop - 1]:.2f} nm "
+        f"(envelope within {max_drop_db:g} dB of its peak)"
+    )
+    return trimmed, description
 
 
 def normalize_envelope(

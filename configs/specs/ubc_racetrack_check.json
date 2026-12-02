@@ -1,0 +1,7 @@
+{
+  "name": "ubc-racetrack-yield-check",
+  "limits": [
+    {"quantity": "loaded_q", "minimum": 11000},
+    {"quantity": "extinction_ratio_db", "minimum": 8.0, "unit": "dB"}
+  ]
+}

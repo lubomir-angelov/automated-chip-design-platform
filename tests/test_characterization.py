@@ -121,3 +121,22 @@ def test_fsr_is_recovered_across_an_undetected_resonance(
     )
     assert len(fits) == len(dips) - 1
     np.testing.assert_allclose([f.fsr_nm for f in fits], fsr, rtol=0.02)
+
+
+def test_usable_band_drops_the_noise_floor_at_the_sweep_edges() -> None:
+    from photonic_engineering.characterization.preprocessing import usable_band
+
+    wavelength = np.arange(1480.0, 1580.0, 0.01)
+    rng = np.random.default_rng(0)
+    # Coupler passband peaking at 1530 nm, clipped by a -60 dBm noise floor.
+    power = np.maximum(-20 - 0.02 * (wavelength - 1530) ** 2, -60)
+    power = power + rng.normal(0, 0.3, wavelength.size)
+    raw = Spectrum(wavelength, power, PowerUnit.DBM)
+    trimmed, description = usable_band(raw, 12.0)
+    # -20 - 0.02 d² = -32 at d = ±24.5 nm.
+    assert trimmed.wavelength_nm[0] == pytest.approx(1505.5, abs=1.0)
+    assert trimmed.wavelength_nm[-1] == pytest.approx(1554.5, abs=1.0)
+    assert "within 12 dB" in description
+    assert raw.wavelength_nm.size == wavelength.size  # raw is untouched
+    with pytest.raises(ValueError, match="positive"):
+        usable_band(raw, 0.0)

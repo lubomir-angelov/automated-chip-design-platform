@@ -105,11 +105,24 @@ def register_demo_dataset(
     return dataset
 
 
-def ingest_ubc(registry: MeasurementRegistry, archive: Path) -> str:
-    """Registers every spectrum of one UBC chip archive; returns the dataset."""
+def ingest_ubc(
+    registry: MeasurementRegistry, archive: Path, second_run: bool = False
+) -> str:
+    """Registers every spectrum of a UBC archive; returns the dataset.
+
+    Chip archives (OFC 2014) and the ``IME_A4_2015_02`` wafer archive
+    (OE 2017) are told apart by name; ``second_run`` selects the wafer's
+    re-measurement run.
+    """
+    if archive.stem == ubc_sip_variability.WAFER:
+        rows = ubc_sip_variability.read_wafer_archive(archive, second_run)
+    elif second_run:
+        raise ValueError(f"{archive.name} has no second measurement run.")
+    else:
+        rows = ubc_sip_variability.read_chip_archive(archive)
     dataset = ""
     count = 0
-    for spectrum, metadata in ubc_sip_variability.read_chip_archive(archive):
+    for spectrum, metadata in rows:
         registry.register(spectrum, metadata)
         dataset = metadata.dataset
         count += 1
@@ -126,6 +139,8 @@ def analyze(
     test_fraction: float,
     seed: int,
     fit_dispersion: bool = False,
+    workers: int = 1,
+    usable_band_db: float | None = None,
 ) -> None:
     """Characterises a dataset, evaluates held-out groups, checks a spec.
 
@@ -133,7 +148,9 @@ def analyze(
     ``compliance.parquet`` to ``output``, and prints a summary.
     """
     output.mkdir(parents=True, exist_ok=True)
-    analyses = pipeline.analyze_dataset(registry, dataset, fit_dispersion)
+    analyses = pipeline.analyze_dataset(
+        registry, dataset, fit_dispersion, workers, usable_band_db
+    )
     summary = pipeline.summary_frame(analyses)
     summary.to_parquet(output / "devices.parquet", index=False)
     succeeded = int(summary["succeeded"].sum())
@@ -314,6 +331,146 @@ def design_ring(
     return len(layout.violations)
 
 
+def variability(
+    registry: MeasurementRegistry,
+    dataset: str,
+    output: Path,
+    tile_mm: float,
+    test_fraction: float,
+    seed: int,
+    usable_band_db: float | None,
+    workers: int,
+    spec_path: Path | None,
+    repeat_dataset: str | None,
+) -> None:
+    """Cross-device variability of a ring dataset (plan step 8).
+
+    Writes ``modes.parquet`` (one row per device: assigned resonance,
+    Δw, Δh) and ``variability.json`` (variance components, semivariogram,
+    held-out spatial prediction, optional yield check and repeatability).
+    """
+    from photonic_engineering.optimization import variability as var
+
+    output.mkdir(parents=True, exist_ok=True)
+    analyses = pipeline.analyze_dataset(
+        registry, dataset, True, workers, usable_band_db
+    )
+    nominal = analyses[0].record.nominal_design
+    reference = var.reference_for(nominal)
+    frame, centre = var.mode_frame(analyses, reference)
+    frame.to_parquet(output / "modes.parquet", index=False)
+    core = frame[frame["in_core_region"]]
+    columns = ["lambda_res_nm", "n_group", "delta_width_nm", "delta_height_nm"]
+    report: dict[str, object] = {
+        "dataset": dataset,
+        "usable_band_db": usable_band_db,
+        "reference": dataclasses.asdict(reference),
+        "mode_cluster_centre_nm": centre,
+        "devices": {
+            "analysed": len(analyses),
+            "assigned": len(frame),
+            "core_region": len(core),
+            "in_validity_range": int(frame["in_validity_range"].sum()),
+        },
+        "geometry_core_region_nm": {
+            name: {
+                "mean": float(core[name].mean()),
+                "std": float(core[name].std()),
+            }
+            for name in ("delta_width_nm", "delta_height_nm")
+        },
+        "variance_components": {
+            name: var.variance_components(frame, name) for name in columns
+        },
+        "semivariogram_lambda_res_nm2": var.semivariogram(
+            frame,
+            "lambda_res_nm",
+            [0, 100, 250, 500, 1000, 2000, 4000, 8000, 20000],
+        ),
+        "spatial_holdout": {
+            name: dataclasses.asdict(
+                var.spatial_holdout(frame, name, tile_mm, test_fraction, seed)
+            )
+            for name in ("lambda_res_nm", "n_group")
+        }
+        | {"tile_mm": tile_mm, "test_fraction": test_fraction, "seed": seed},
+    }
+    if spec_path is not None and frame["die"].nunique() >= 2:
+        spec = DeviceSpec.model_validate_json(spec_path.read_text())
+        report["yield_check"] = dataclasses.asdict(
+            var.monte_carlo_yield(
+                frame, analyses[0].nominal, spec, test_fraction, seed
+            )
+        )
+    if repeat_dataset is not None:
+        repeat = pipeline.analyze_dataset(
+            registry, repeat_dataset, True, workers, usable_band_db
+        )
+        report["repeatability"] = var.repeatability(analyses, repeat) | {
+            "dataset": repeat_dataset
+        }
+    (output / "variability.json").write_text(
+        json.dumps(report, indent=2, default=float) + "\n"
+    )
+    _print_variability(report)
+    print(f"\nResults written to {output}/")
+
+
+def _print_variability(report: dict[str, object]) -> None:
+    devices = report["devices"]
+    geometry = report["geometry_core_region_nm"]
+    assert isinstance(devices, dict) and isinstance(geometry, dict)
+    print(
+        f"{report['dataset']}: {devices['assigned']}/{devices['analysed']} "
+        f"devices assigned to the mode at "
+        f"{report['mode_cluster_centre_nm']:.3f} nm "
+        f"({devices['core_region']} in the core region, "
+        f"{devices['in_validity_range']} inside the linear model's range)."
+    )
+    for name, stats in geometry.items():
+        print(f"  {name:<18} {stats['mean']:8.3f} ± {stats['std']:.3f}")
+    components = report["variance_components"]
+    assert isinstance(components, dict)
+    print(
+        f"\n{'quantity':<18}{'total σ':>10}{'between-die':>13}{'within-die':>12}"
+    )
+    for name, c in components.items():
+        print(
+            f"{name:<18}{c['total_sigma']:>10.4g}{c['between_sigma']:>13.4g}"
+            f"{c['within_sigma']:>12.4g}"
+        )
+    holdout = report["spatial_holdout"]
+    assert isinstance(holdout, dict)
+    print(f"\nHeld-out tiles ({holdout['tile_mm']} mm), mean absolute error:")
+    print(
+        f"{'quantity':<16}{'global':>10}{'die mean':>10}{'GP':>10}{'GP 95% cov.':>13}{'ℓ (mm)':>9}"
+    )
+    for name in ("lambda_res_nm", "n_group"):
+        h = holdout[name]
+        print(
+            f"{name:<16}{h['global_mean_error']:>10.4g}{h['die_mean_error']:>10.4g}"
+            f"{h['gp_error']:>10.4g}{h['gp_coverage_95']:>13.3f}"
+            f"{h['kernel']['length_um'] / 1e3:>9.2f}"
+        )
+    if "yield_check" in report:
+        y = report["yield_check"]
+        assert isinstance(y, dict)
+        print(
+            f"\nYield of {y['spec']!r} on {y['n_test_dies']} held-out dies: "
+            f"predicted {y['predicted_yield']:.1%} (training dies observed "
+            f"{y['train_observed_yield']:.1%}), held-out observed "
+            f"{y['observed_yield']:.1%} ± {y['observed_std_error']:.1%} "
+            "(die-clustered)"
+        )
+    if "repeatability" in report:
+        r = report["repeatability"]
+        assert isinstance(r, dict)
+        print(
+            f"\nRepeatability ({r['n_devices']} devices, {r['dataset']}): "
+            + ", ".join(f"σ {k} {v:.3g}" for k, v in r["sigma"].items())
+        )
+
+
 def _print_medians(summary: pd.DataFrame) -> None:
     columns = [
         "loaded_q",
@@ -356,6 +513,18 @@ def main(argv: list[str] | None = None) -> None:
             "(recommended for broadband sweeps).",
         )
         command.add_argument("--seed", type=int, default=0)
+        command.add_argument(
+            "--workers",
+            type=int,
+            default=1,
+            help="Processes for per-device analysis (results are identical).",
+        )
+        command.add_argument(
+            "--usable-band-db",
+            type=float,
+            help="Analyse only the band where the coupler envelope is within "
+            "this many dB of its peak (12 for the UBC sweeps); default: all.",
+        )
 
     demo = commands.add_parser("demo", help="Synthetic multi-die analysis.")
     demo.add_argument("--registry", type=Path, required=True)
@@ -368,6 +537,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     ingest.add_argument("archive", type=Path)
     ingest.add_argument("--registry", type=Path, required=True)
+    ingest.add_argument(
+        "--second-run",
+        action="store_true",
+        help="IME_A4_2015_02 only: the re-measurement of dies 2, 3, 5, 6.",
+    )
 
     run = commands.add_parser("analyze", help="Analyse a registered dataset.")
     run.add_argument("--registry", type=Path, required=True)
@@ -408,6 +582,25 @@ def main(argv: list[str] | None = None) -> None:
     optimize.add_argument("--max-iterations", type=int, default=60)
     optimize.add_argument("--seed", type=int, default=0)
 
+    variation = commands.add_parser(
+        "variability",
+        help="Mode assignment, Δw/Δh, variance components, spatial model "
+        "and yield check for a UBC racetrack dataset.",
+    )
+    variation.add_argument("--registry", type=Path, required=True)
+    variation.add_argument("--dataset", required=True)
+    variation.add_argument("--output", type=Path, required=True)
+    variation.add_argument("--tile-mm", type=float, default=2.0)
+    variation.add_argument("--test-fraction", type=float, default=0.3)
+    variation.add_argument("--seed", type=int, default=0)
+    variation.add_argument("--usable-band-db", type=float, default=12.0)
+    variation.add_argument("--workers", type=int, default=1)
+    variation.add_argument("--spec", type=Path)
+    variation.add_argument(
+        "--repeat-dataset",
+        help="A re-measurement of the same devices, for repeatability.",
+    )
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
@@ -447,8 +640,25 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1)
         return
     registry = MeasurementRegistry(args.registry)
+    if args.command == "variability":
+        try:
+            variability(
+                registry,
+                args.dataset,
+                args.output,
+                args.tile_mm,
+                args.test_fraction,
+                args.seed,
+                args.usable_band_db,
+                args.workers,
+                args.spec,
+                args.repeat_dataset,
+            )
+        except ValueError as error:  # unknown design or unsplittable data
+            parser.error(str(error))
+        return
     if args.command == "ingest-ubc":
-        ingest_ubc(registry, args.archive)
+        ingest_ubc(registry, args.archive, args.second_run)
         return
     if args.command == "demo":
         dataset = register_demo_dataset(
@@ -465,6 +675,8 @@ def main(argv: list[str] | None = None) -> None:
         args.test_fraction,
         args.seed,
         args.dispersion,
+        args.workers,
+        args.usable_band_db,
     )
 
 

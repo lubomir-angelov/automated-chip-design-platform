@@ -68,7 +68,8 @@ def extract_resonances(
     detection thresholds from 1.5 to 2 dB characterised all 371 devices
     there, while 3 dB missed shallow resonances. Resonances whose fit window
     would leave the measured band, or hold too few samples to fit, are
-    skipped.
+    skipped, as are fits that fail numerically (non-finite model values on
+    a noise-only dip, e.g. a dark device).
 
     Raises:
         ExtractionError: Fewer than two resonances are found, so the free
@@ -105,11 +106,14 @@ def extract_resonances(
         window = np.abs(wavelength - center) <= half_window
         if window.sum() < _MIN_WINDOW_SAMPLES:
             continue
-        fits.append(
-            _fit_resonance(
+        try:
+            fit = _fit_resonance(
                 wavelength[window], transmission[window], center, fsr, fwhm
             )
-        )
+        except ValueError as error:  # scipy rejects a non-finite Jacobian
+            logger.debug("Skipped dip at %.3f nm: %s", center, error)
+            continue
+        fits.append(fit)
     logger.debug("Fitted %d of %d resonances", len(fits), peaks.size)
     return fits
 

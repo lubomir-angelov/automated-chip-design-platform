@@ -9,12 +9,13 @@ this report records the outcome of each branch.
 | `feature/init` (merged in PR #1) | 0–5 | ✅ |
 | `feature/next_steps` (merged in PR #2) | 6–7 | ✅ |
 | `feature/gds_pdk_design_integration` | 9–10 | ✅ |
-| next | 8, 11–13 | ⬜ (see the plan) |
+| `feature/variability` | 8 | ✅ |
+| next | 11–13 | ⬜ (see the plan) |
 
 All figures below come from runs on 2 Dec 2026, with Python 3.13 and the
 versions pinned in `requirements.txt`. Steps 9–10 need the optional
-`layout` extra and were run with `requirements-layout.txt`, which pins
-numpy 2.4.6 and pydantic 2.13.5. On those versions, `make demo` reproduces
+`layout` extra. Steps 8–10 were run with `requirements-layout.txt`, which
+pins numpy 2.4.6 and pydantic 2.13.5. On those versions, `make demo` reproduces
 the step 6 figures.
 
 ---
@@ -342,21 +343,125 @@ snapped to the grid, validated, laid out and checked, then recorded in
 
 ---
 
+## Branch `feature/variability`: step 8
+
+### 1. Summary
+This branch adds cross-die variability analysis on real data. The IME
+wafer from the OE 2017 paper (2074 racetracks on 34 dies, approved 489 MB
+download) is ingested next to chip 10, with its second measurement run as
+a repeatability set.
+
+- **Mode assignment:** each device gets the same resonance mode. The mode
+  window is centred on the data's own cluster.
+- **Geometry:** the paper's sensitivities turn (Δn_g, Δλ) into width and
+  height deviations. The wafer means reproduce the paper's Table 1:
+  Δw 7.74 nm (paper 7.71) and Δh −1.59 nm (paper −1.72).
+- **Spatial model:** a Gaussian process with a kernel shared across dies
+  cuts held-out λ_res error from 2.42 nm (wafer mean) to 0.68 nm, with
+  calibrated 95 % intervals (coverage 0.953).
+- **Correlation length:** 4.6 mm, inside the 4–5 mm range the literature
+  reports.
+- **Yield:** Monte Carlo yield on held-out dies agrees within its
+  die-clustered error.
+
+**Plan change:** the step's success criterion, predicting λ_res within a
+linewidth, cannot be met on these chips. Neighbouring devices differ by
+6–11 linewidths, and that variation is fabrication, not noise:
+measurements repeat to 3 pm.
+
+### 2. Files Changed
+- **New:**
+  - `optimization/variability.py`: reference mode, mode frame, variance
+    components, semivariogram, shared-kernel GP, spatial hold-out, Monte
+    Carlo yield and repeatability.
+  - `configs/specs/ubc_racetrack_check.json`
+  - `tests/test_variability.py` (7 tests) and `tests/test_fitting.py`
+    (2 tests). New tests were also added to `test_ubc_adapter.py`,
+    `test_characterization.py` and `test_cli.py`.
+- **Modified:**
+  - `ubc_sip_variability.py`: `read_wafer_archive` (both runs; keeps the
+    latest repeat of a device within a run).
+  - `preprocessing.py`: `usable_band`.
+  - `pipeline.py`:
+    - `usable_band_db` and `workers` options.
+    - Normalisation failures are recorded per device.
+    - `DeviceAnalysis.spectrum` is now optional.
+  - `parameter_extraction.py`: numerically failed dip fits are skipped.
+  - `fitting.py`: a non-finite Jacobian gives NaN covariance.
+  - `cli.py`: `variability`, `ingest-ubc --second-run`,
+    `--usable-band-db`, `--workers`.
+  - `Makefile`: `ubc-wafer-data`, `ubc-wafer-analysis`, `WORKERS`, and a
+    12 dB band in `ubc-analysis`.
+  - `README.md` and the plan.
+
+### 3. Behavior Changes
+- **Usable band:** `analyze` defaults are unchanged (whole sweep, one
+  process). `make ubc-analysis` now analyses a 12 dB usable band and also
+  runs `variability`. For chip 10:
+  - characterised devices: 366 → 370;
+  - held-out loss reduction: 51 % → 49 %;
+  - held-out n_g, Q and coupling reductions: about the same.
+- **Batch robustness:** three numerical failure modes that used to abort a
+  whole batch are now per-device or per-dip outcomes. One wafer device in
+  500 had crashed the full analysis.
+- **API:** `DeviceAnalysis.spectrum` may be `None` when normalisation
+  failed. The only caller already handles only successful devices.
+- `make demo` output is unchanged.
+
+### 4. Verification
+- **`make check`** (layout environment): Ruff clean, mypy (strict) clean
+  on 45 files, all 67 tests pass.
+- **Core environment:** mypy clean; tests pass, and the 2 layout modules
+  skip.
+- **`make ubc-wafer-analysis WORKERS=16`** (45 s for both runs):
+  - Run 1: 2057/2074 characterised (99.2 %).
+  - Held-out dies: n_g −67 %, loss −58 %, Q −74 %, t −46 %.
+  - Geometry, variance components, spatial hold-out, yield and
+    repeatability are in the plan, step 8.
+- **`make ubc-analysis`:** 370/371 devices; the chip 10 GP gives 1.20 nm
+  against 2.77 nm for the chip mean (coverage 0.924).
+- **Docker** (now available): `docker build` succeeds (987 MB image), and
+  `--help` and a 6-device `demo` run inside the container.
+- **Tests on synthetic racetracks** with known Δw and Δh:
+  - Modes are recovered across the window edge that broke
+    nearest-to-nominal assignment.
+  - Δw is recovered within 1 nm and Δh within 0.5 nm.
+  - A die temperature offset of 0.05 nm is recovered within 0.01 nm.
+
+### 5. Skipped Checks
+- **The other UBC chips** (`SiEPIC_A1_371_Rings_New`, `A1S3Chip13_*`, about
+  1.2 GB): not needed for this step's results.
+- **Die positions on the wafer:** not in the archive, so there is no
+  wafer-scale spatial model.
+
+### 6. Assumptions and Risks
+- **The sensitivities are the paper's simulations** for 500 × 220 nm.
+  Chip 10 maps to Δw ≈ −32 nm, outside their ±20 nm validity, so its
+  Δw and Δh are flagged, not reported as widths.
+- **Loss repeats only to 4.1 dB/cm,** so measured loss spreads include
+  substantial measurement noise.
+- **The 12 dB usable band** was chosen on the same data. The plateau runs
+  from 10 to 15 dB on both datasets, so the selection risk is low.
+- **All statistics are IME A\*STAR process data.** They show the method,
+  not CORNERSTONE values; the step 10 default variation is still an
+  assumption.
+
+---
+
 ## Next steps
 
 Completion criteria and the schedule are in `IMPLEMENTATION_PLAN.md`. In
 order:
 
-1. **Step 8, cross-die variability.** Assign mode orders consistently
-   across devices, and build a spatial model that predicts λ_res within a
-   linewidth on held-out tiles. Also extract measured spreads to replace
-   the assumed `ProcessVariation` of step 10. Processing all of chip 10
-   again, or downloading `IME_A4_2015_02` (489 MB), needs approval first.
-2. **Step 11, benchmarks, HTML reports and run directories.** These should
-   cover the demo, the UBC analysis, `layout-demo` and `design-demo`.
-3. **Steps 12–13:** the orchestrator, then the application package.
+1. **Step 11, benchmarks, HTML reports and run directories.** These should
+   cover the demo, the UBC chip and wafer analyses, `layout-demo` and
+   `design-demo`. Docker now builds, and Step 11 can add a layout-extra
+   image.
+2. **Steps 12–13:** the orchestrator, then the application package.
 
-Open items carried forward from steps 9–10:
+Open items carried forward:
 - Bend-radiation loss is missing from the design model.
-- Resonance wavelength is not optimised.
+- Resonance wavelength is not optimised: it needs a tuning-range budget
+  of a few nm (step 8).
 - There is no foundry DRC deck.
+- Loss repeatability is poor.
