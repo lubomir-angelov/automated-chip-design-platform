@@ -46,8 +46,8 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 | 3 | Ingestion and preprocessing | `characterization/ingestion.py`, `preprocessing.py` | P0 | ✅ |
 | 4 | Resonance parameter extraction | `characterization/parameter_extraction.py` | P0 | ✅ |
 | 5 | Model calibration with uncertainty | `optimization/calibration.py` | P0 | ✅ |
-| 6 | Verification and specification compliance | `verification/` | P0 | ⬜ |
-| 7 | UBC SiP-variability adapter (real data) | `characterization/`, `datasets/` | P0 | ⬜ |
+| 6 | Verification and specification compliance | `verification/`, `pipeline.py` | P0 | ✅ |
+| 7 | UBC SiP-variability adapter (real data) | `characterization/ubc_sip_variability.py` | P0 | ✅ |
 | 8 | Cross-die variability analysis | `optimization/variability.py` | P1 | ⬜ |
 | 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ⬜ |
 | 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ⬜ |
@@ -111,36 +111,108 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 
 - Fit a parameter vector θ (`n_eff0`, `n_g`, loss, coupling) of the nominal
   compact model to measured spectra with bounded nonlinear least squares.
+  For broadband sweeps (`--dispersion`), also fit group-index dispersion
+  `dn_g/dλ` and coupler dispersion `dt/dλ` (added in step 7, see findings).
+- Relative mode orders come from the resonance spacing; only the reference
+  order comes from the nominal design. A nominal FSR more than 20 % from the
+  measured one is rejected as an inconsistent design.
 - Uncertainty from the Jacobian covariance (scaled by residual variance);
   return 95 % confidence intervals and the parameter correlation matrix.
 - Record initial guess, bounds, stopping reason and residual RMS.
 - **Done when** calibration recovers synthetic ground truth inside its 95 %
   interval and cuts RMS error vs nominal by ≥ 50 %.
 
-### 6. Verification and specification compliance
+### 6. Verification and specification compliance ✅
 
-- `DeviceSpec` (target λ_res window, min Q, min ER, max loss) and a
-  pass/fail report with margins.
-- Held-out evaluation: calibrate on a subset of dies, predict spectra/params
-  on the rest, report error reduction vs the nominal model.
-- **Done when** a synthetic multi-die dataset reports held-out metrics and
-  spec compliance per device.
+- `DeviceSpec` of inclusive `Limit`s on any summary quantity (JSON in
+  `configs/specs/`), with per-device status `pass` / `fail` /
+  `not_evaluated` and signed margins.
+- Held-out evaluation: groups (dies, or spatial tiles on a single die) are
+  wholly train or test. A population model from calibrated train devices is
+  compared with the nominal model on test devices: n_g, loss, coupling, Q,
+  resonance detuning, transmission RMS. `n_eff` is averaged and compared
+  modulo λ0/L, since mode order is ambiguous.
+- `photonic-eng analyze` writes `devices.parquet`, `holdout.json` and
+  `compliance.parquet`.
+- **Done:** `make demo` (6 synthetic dies with a process bias from design
+  intent) reports held-out reductions of 51–78 % on n_g, loss, coupling and
+  Q and per-device compliance.
 
-### 7. UBC SiP-variability adapter (real data) — needs approval
+### 7. UBC SiP-variability adapter (real data) ✅
 
-- Inspect the repository licence and file formats; download **one die**
-  first into `datasets/raw/ubc_sip_variability/` (git-ignored).
-- Adapter maps files to `MeasurementRecord` with process provenance set to
-  the actual fabrication process stated by the authors.
-- Run steps 3–6 on the subset, then request approval for the full dataset.
-- **Done when** ≥ 95 % of eligible real spectra are characterised.
+- Source: `lukasc-ubc/SiP-variability` (MIT), archive
+  `A1-waferS3-1-chip10_1st_run_TE_in_2_out_1_3` — the 371-ring chip of the
+  OFC 2014 paper. Fabricated by IME A*STAR, **not** CORNERSTONE.
+  `make ubc-data` downloads it (68 MB, Git LFS) and verifies its SHA-256.
+- Adapter reads the archive in memory: wavelength m → nm, detector channel 1
+  (through port; channel 2 is at the noise floor) in dBm, on-chip x/y in µm,
+  MAT-file timestamp, design geometry from the paper. Compact-model priors
+  are marked as priors in the code.
+- `make ubc-analysis` ingests and analyses it with 2 mm spatial tiles.
+- **Done:** 366/371 devices (98.7 %) calibrated, converged and off bounds.
+
+#### Findings on the real chip (2 Dec 2026)
+
+| Quantity | Result | Reference |
+| -------- | ------ | --------- |
+| Loaded Q (resonance nearest 1550 nm) | median 19.6k, p5–p95 12.1k–22.1k | paper: 10–30k |
+| FSR | median 6.70 nm | paper: ~7 nm |
+| n_g | median 4.250, p5–p95 4.230–4.261 | paper: 4.22–4.27 |
+| dn_g/dλ | 1.55·10⁻⁴ /nm (p5–p95 1.4–2.0·10⁻⁴) | — |
+| dt/dλ | −3.3·10⁻⁴ /nm | — |
+| Loss (over-coupled branch) | median 7.4 dB/cm; 45 devices > 15 dB/cm | — |
+| Per-device RMS reduction vs nominal (same spectrum) | median 64 % | target ≥ 50 % |
+
+Held-out (145 devices in 10 tiles; model from 221 devices in 22 tiles),
+mean absolute error, nominal → calibrated: n_g 0.054 → 0.0072 (−87 %), loss
+7.3 → 3.6 dB/cm (−51 %), Q 4.3k → 1.8k (−58 %), self-coupling −32 %,
+resonance detuning 1.98 → 1.48 nm (−26 %), transmission RMS +19 % (worse).
+
+What the data changed, and why:
+
+1. **Detection threshold 3 → 2 dB.** Normalised noise σ ≈ 0.009; thresholds
+   of 1.5–2 dB characterise all devices, 3 dB missed shallow mid-band dips.
+2. **FSR across missed dips** is the spacing divided by the number of FSRs
+   it spans, and **mode orders follow the spacing**: rounding each
+   resonance independently failed on 30 % of devices.
+3. **Group-index dispersion.** A linear `n_eff(λ)` misplaces band-edge
+   resonances by up to 0.022 nm (≈ 28 % of a linewidth); the quadratic term
+   reduces this to 0.004 nm, below the 10 pm sampling.
+4. **Coupler dispersion** explains the Q drop from ~26k to ~15k across the
+   band, and breaks the `a`/`t` ambiguity: the smaller amplitude falls with
+   wavelength (coupling), the larger stays flat (loss), so the over-coupled
+   branch is supported by the data, not just by the prior.
+
+Open issues:
+
+- **Resonance position does not transfer across the chip.** Wavelength
+  variation exceeds the FSR (as the paper reports), so a chip-wide model
+  predicts λ_res no better than chance (mean |detuning| ≈ FSR/4), and
+  spectral RMS on held-out devices is worse than nominal because sharp,
+  correctly shaped dips sit in the wrong place. A spatial model (step 8)
+  must predict λ_res within a linewidth before held-out spectral RMS can
+  improve.
+- 5 devices pin the coupler-dispersion bound (4 at y ≈ 24.1–24.7 mm, the
+  chip's top edge); p95 residual is 0.11 (median 0.025): some spectra have
+  features the model lacks (e.g. backscatter splitting, envelope ripple).
+- The loss median (7.4 dB/cm) is high for strip waveguides; 10 pm sampling
+  of 0.08 nm-wide dips and the constant-loss assumption may bias it.
+  Independent loss data (cut-back) would settle it.
+- Absolute `n_eff` is a prior-dependent branch; only `n_eff` mod λ0/L is
+  measured.
 
 ### 8. Cross-die variability analysis
 
-- Per-die statistics of extracted width/thickness proxies (λ_res shift,
-  n_g); spatial correlation across die coordinates.
-- Simple variability model (Gaussian process or hierarchical mean +
-  covariance) estimated on train dies, validated on held-out dies.
+- **Consistent mode assignment across devices** via the n_g–λ_res
+  correlation (OFC 2014 method), so resonance wavelengths are comparable
+  chip-wide.
+- Spatial model of λ_res, n_g and Q on chip 10 (distance-correlated, e.g.
+  Gaussian process on x/y), validated on held-out tiles: success means
+  predicting λ_res within a linewidth, which also makes held-out spectral
+  RMS meaningful.
+- Cross-die: the OE 2017 dataset `IME_A4_2015_02` (2074 racetracks on 34
+  dies, 489 MB) — a different design, so it needs its own nominal design
+  from the paper. Dies then become the held-out unit.
 - Yield estimate for a `DeviceSpec` via Monte Carlo.
 
 ### 9. CORNERSTONE PDK + GDSFactory ring cell
@@ -193,11 +265,11 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 
 ## Schedule
 
-| Period | Steps |
-| ------ | ----- |
-| 29 Nov – 6 Dec | 0–3, dataset inspection (7, first die) |
-| 7–13 Dec | 4–5 |
-| 14–20 Dec | 6–8 |
-| 21–27 Dec | 9–10 |
-| 28 Dec – 2 Jan | 11–12 |
-| 3–4 Jan | 13, submission |
+| Period | Steps | Status |
+| ------ | ----- | ------ |
+| 29 Nov – 6 Dec | 0–7 | ✅ done 2 Dec |
+| 7–13 Dec | 8 | ⬜ |
+| 14–20 Dec | 9–10 | ⬜ |
+| 21–27 Dec | 11 | ⬜ |
+| 28 Dec – 2 Jan | 12, 13 draft | ⬜ |
+| 3–4 Jan | 13, submission | ⬜ |

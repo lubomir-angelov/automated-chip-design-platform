@@ -20,6 +20,7 @@ from photonic_engineering.experimental_registry.models import (
 from photonic_engineering.simulation.compact_models.ring_resonator import (
     RingParameters,
     all_pass_transmission,
+    free_spectral_range_nm,
 )
 from photonic_engineering.simulation.synthetic_measurement import (
     sample_fabricated_ring,
@@ -100,3 +101,23 @@ def test_extraction_requires_two_resonances() -> None:
     )
     with pytest.raises(ExtractionError, match="at least two"):
         extract_resonances(flat)
+
+
+def test_fsr_is_recovered_across_an_undetected_resonance(
+    nominal_ring: RingParameters, wavelength_nm: NDArray[np.float64]
+) -> None:
+    transmission = all_pass_transmission(wavelength_nm, nominal_ring)
+    fsr = free_spectral_range_nm(
+        1550, nominal_ring.n_group, nominal_ring.length_um
+    )
+    dips = extract_resonances(
+        NormalizedSpectrum(wavelength_nm, transmission, method="ideal")
+    )
+    # Blank out one interior resonance, as a too-shallow dip would be.
+    hidden = dips[1].wavelength_nm
+    transmission[np.abs(wavelength_nm - hidden) < fsr / 4] = 1.0
+    fits = extract_resonances(
+        NormalizedSpectrum(wavelength_nm, transmission, method="ideal")
+    )
+    assert len(fits) == len(dips) - 1
+    np.testing.assert_allclose([f.fsr_nm for f in fits], fsr, rtol=0.02)

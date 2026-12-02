@@ -14,27 +14,37 @@ and their status.
 ```bash
 make install   # .venv with pinned dependencies (needs uv)
 make check     # ruff lint + format check, mypy --strict, pytest
-make demo      # synthetic die: register → extract → calibrate
+make demo          # synthetic multi-die: calibrate, hold out dies, check a spec
+make ubc-analysis  # real data: UBC SiP-variability chip (371 rings, 68 MB download)
 ```
 
 The demo uses **synthetic** spectra only; its output is not a measured
-result.
+result. The UBC data was fabricated by IME A*STAR (not CORNERSTONE); results
+and findings are in the implementation plan, step 7. Outputs go to
+`experiments/` (`devices.parquet`, `holdout.json`, `compliance.parquet`).
+
+```bash
+photonic-eng ingest-ubc ARCHIVE.zip --registry DIR
+photonic-eng analyze --registry DIR --dataset NAME --output DIR \
+    [--tile-mm 2] [--dispersion] [--spec configs/specs/....json]
+```
 
 ## Layout
 
 ```
 src/photonic_engineering/
 ├── experimental_registry/   data contracts + append-only spectrum registry
-├── characterization/        ingestion, envelope normalisation, extraction
+├── characterization/        ingestion (CSV, UBC), normalisation, extraction
 ├── simulation/
 │   ├── compact_models/      analytic all-pass ring model
 │   ├── electromagnetic/     (planned: mode/FDTD)
 │   └── synthetic_measurement.py
 ├── optimization/            calibration (planned: variability, design)
-├── verification/            (planned: specs, held-out evaluation)
+├── verification/            device specs, held-out evaluation
 ├── design/planar_pic/       (planned: GDSFactory ring cell)
 ├── manufacturing/foundry_pdk/ (planned: CORNERSTONE PDK)
 ├── orchestrator/            (planned: LLM tool-calling agent)
+├── pipeline.py              per-device and per-dataset analysis
 ├── fitting.py               least-squares covariance helpers
 └── cli.py                   `photonic-eng` entry point
 configs/  datasets/  benchmarks/  experiments/  reports/  tests/  docs/

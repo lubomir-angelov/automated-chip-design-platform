@@ -1,0 +1,8 @@
+{
+  "name": "illustrative-mrr-filter",
+  "limits": [
+    {"quantity": "loaded_q", "minimum": 15000},
+    {"quantity": "extinction_ratio_db", "minimum": 5.0, "unit": "dB"},
+    {"quantity": "loss_db_per_cm", "maximum": 4.0, "unit": "dB/cm"}
+  ]
+}
