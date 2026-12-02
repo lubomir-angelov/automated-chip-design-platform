@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data: raw/derived datasets and run outputs stay out of git
+datasets/*
+!datasets/.gitkeep
+experiments/*
+!experiments/.gitkeep
+reports/*
+!reports/.gitkeep
+*.gds
