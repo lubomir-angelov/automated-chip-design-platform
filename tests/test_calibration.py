@@ -16,6 +16,7 @@ from photonic_engineering.experimental_registry.models import (
     Spectrum,
 )
 from photonic_engineering.optimization.calibration import (
+    DISPERSION_PARAMETERS,
     PARAMETER_NAMES,
     CalibrationError,
     calibrate_ring,
@@ -76,12 +77,13 @@ def test_mirror_solution_has_identical_spectrum(
     result = calibrate_ring(
         spectrum, extract_resonances(spectrum), nominal_ring
     )
+    fitted, mirror = result.parameters, result.mirror
+    assert mirror is not None
     np.testing.assert_allclose(
-        all_pass_transmission(wavelength_nm, result.mirror),
-        all_pass_transmission(wavelength_nm, result.parameters),
+        all_pass_transmission(wavelength_nm, mirror),
+        all_pass_transmission(wavelength_nm, fitted),
         atol=1e-12,
     )
-    fitted, mirror = result.parameters, result.mirror
     assert np.isclose(mirror.self_coupling, fitted.round_trip_amplitude)
     assert np.isclose(mirror.round_trip_amplitude, fitted.self_coupling)
 
@@ -93,5 +95,43 @@ def test_inconsistent_nominal_length_is_rejected(
 ) -> None:
     spectrum = _measure(fabricated, wavelength_nm, seed=3)
     wrong_length = replace(nominal_ring, length_um=nominal_ring.length_um * 2)
-    with pytest.raises(CalibrationError, match="consecutive"):
+    with pytest.raises(CalibrationError, match="Nominal FSR"):
         calibrate_ring(spectrum, extract_resonances(spectrum), wrong_length)
+
+
+def test_calibration_tolerates_a_missing_resonance(
+    nominal_ring: RingParameters,
+    fabricated: RingParameters,
+    wavelength_nm: NDArray[np.float64],
+) -> None:
+    spectrum = _measure(fabricated, wavelength_nm, seed=4)
+    resonances = extract_resonances(spectrum)
+    del resonances[1]
+    result = calibrate_ring(spectrum, resonances, nominal_ring)
+    low, high = result.confidence_95["n_group"]
+    assert low <= fabricated.n_group <= high
+
+
+def test_dispersive_calibration_recovers_both_slopes(
+    nominal_ring: RingParameters,
+    fabricated: RingParameters,
+    wavelength_nm: NDArray[np.float64],
+) -> None:
+    truth = replace(
+        fabricated,
+        group_index_slope_per_nm=1.5e-4,
+        self_coupling_slope_per_nm=-1e-4,
+    )
+    spectrum = _measure(truth, wavelength_nm, seed=5)
+    result = calibrate_ring(
+        spectrum,
+        extract_resonances(spectrum),
+        nominal_ring,
+        fit_dispersion=True,
+    )
+    assert result.converged and not result.at_bound
+    assert result.parameter_names == PARAMETER_NAMES + DISPERSION_PARAMETERS
+    for name in result.parameter_names:
+        low, high = result.confidence_95[name]
+        assert low <= getattr(truth, name) <= high, name
+    assert result.mirror is None

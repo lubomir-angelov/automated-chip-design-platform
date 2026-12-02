@@ -32,7 +32,11 @@ class ProcessProvenance(BaseModel):
 
 
 class DeviceIdentity(BaseModel):
-    """Physical location and name of a measured device."""
+    """Physical location and name of a measured device.
+
+    ``die_x``/``die_y`` index the die on the wafer; ``x_um``/``y_um`` locate
+    the device on its die, in the coordinate frame of the layout.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -41,13 +45,16 @@ class DeviceIdentity(BaseModel):
     device: str
     die_x: int | None = None
     die_y: int | None = None
+    x_um: float | None = None
+    y_um: float | None = None
 
 
 class MeasurementMetadata(BaseModel):
     """Provenance supplied by the caller when registering a spectrum.
 
-    ``nominal_design`` holds the as-drawn design values, keyed with units,
-    e.g. ``{"radius_um": 10.0, "gap_nm": 200.0}``.
+    ``nominal_design`` holds design-intent values keyed with units, e.g.
+    ``{"radius_um": 10.0, "gap_nm": 200.0}``, plus any nominal compact-model
+    parameters (see ``RingParameters.from_design``).
     """
 
     model_config = ConfigDict(frozen=True)

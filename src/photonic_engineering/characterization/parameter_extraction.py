@@ -29,6 +29,8 @@ from photonic_engineering.simulation.compact_models.ring_resonator import (
 logger = logging.getLogger(__name__)
 
 _FIT_HALF_WINDOW_FSR = 0.25
+# Four fitted parameters plus enough residual degrees of freedom.
+_MIN_WINDOW_SAMPLES = 12
 _AMPLITUDE_EPS = 1e-9
 
 
@@ -57,11 +59,16 @@ class ResonanceFit:
 
 
 def extract_resonances(
-    spectrum: NormalizedSpectrum, min_extinction_db: float = 3.0
+    spectrum: NormalizedSpectrum, min_extinction_db: float = 2.0
 ) -> list[ResonanceFit]:
     """Finds and fits every resonance deeper than ``min_extinction_db``.
 
-    Resonances whose fit window would leave the measured band are skipped.
+    The 2 dB default is a dip prominence of 0.37, about 40 standard
+    deviations of the normalised noise in the UBC SiP-variability spectra;
+    detection thresholds from 1.5 to 2 dB characterised all 371 devices
+    there, while 3 dB missed shallow resonances. Resonances whose fit window
+    would leave the measured band, or hold too few samples to fit, are
+    skipped.
 
     Raises:
         ExtractionError: Fewer than two resonances are found, so the free
@@ -83,7 +90,7 @@ def extract_resonances(
         left, sample_index, wavelength
     )
     peak_wavelengths = wavelength[peaks]
-    fsr_nm = np.gradient(peak_wavelengths)
+    fsr_nm = _local_fsr(peak_wavelengths)
 
     fits = []
     for center, fsr, fwhm in zip(
@@ -96,6 +103,8 @@ def extract_resonances(
         ):
             continue
         window = np.abs(wavelength - center) <= half_window
+        if window.sum() < _MIN_WINDOW_SAMPLES:
+            continue
         fits.append(
             _fit_resonance(
                 wavelength[window], transmission[window], center, fsr, fwhm
@@ -103,6 +112,21 @@ def extract_resonances(
         )
     logger.debug("Fitted %d of %d resonances", len(fits), peaks.size)
     return fits
+
+
+def _local_fsr(peak_wavelengths: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Free spectral range at each resonance, tolerant of missed dips.
+
+    A spacing of about k median spacings spans k FSRs (shallow resonances
+    near the band edge fall below the detection threshold), so it is divided
+    by k before averaging the two spacings adjacent to each resonance.
+    """
+    spacing = np.diff(peak_wavelengths)
+    spans = np.maximum(np.rint(spacing / np.median(spacing)), 1)
+    per_fsr = spacing / spans
+    return np.concatenate(
+        [per_fsr[:1], (per_fsr[:-1] + per_fsr[1:]) / 2, per_fsr[-1:]]
+    )
 
 
 def _line_shape(

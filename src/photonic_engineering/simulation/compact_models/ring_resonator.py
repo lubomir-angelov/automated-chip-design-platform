@@ -5,7 +5,8 @@ optical power. ``a`` is the round-trip field amplitude transmission and ``t``
 the coupler self-coupling field amplitude, both in [0, 1].
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import MISSING, dataclass, fields
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -21,10 +22,16 @@ class RingParameters:
     Attributes:
         length_um: Round-trip length, e.g. ``2 * pi * radius_um``.
         n_eff: Effective index at ``center_wavelength_nm``.
-        n_group: Group index, assumed constant over the band.
+        n_group: Group index at ``center_wavelength_nm``.
         loss_db_per_cm: Propagation power loss.
-        self_coupling: Coupler self-coupling field amplitude ``t``.
-        center_wavelength_nm: Reference wavelength for ``n_eff``.
+        self_coupling: Coupler self-coupling field amplitude ``t`` at
+            ``center_wavelength_nm``.
+        center_wavelength_nm: Reference wavelength for ``n_eff`` and
+            ``self_coupling``.
+        self_coupling_slope_per_nm: First-order coupler dispersion
+            ``dt/dλ``. Directional couplers couple more strongly at longer
+            wavelengths, so this is usually negative.
+        group_index_slope_per_nm: Group-index dispersion ``dn_g/dλ``.
     """
 
     length_um: float
@@ -33,11 +40,42 @@ class RingParameters:
     loss_db_per_cm: float
     self_coupling: float
     center_wavelength_nm: float = 1550.0
+    self_coupling_slope_per_nm: float = 0.0
+    group_index_slope_per_nm: float = 0.0
+
+    @classmethod
+    def from_design(cls, design: Mapping[str, float]) -> "RingParameters":
+        """Builds parameters from a design mapping, ignoring other keys.
+
+        Raises:
+            KeyError: A required parameter is missing; names all of them.
+        """
+        missing = [
+            f.name
+            for f in fields(cls)
+            if f.default is MISSING and f.name not in design
+        ]
+        if missing:
+            raise KeyError(f"Nominal design lacks ring parameters {missing}.")
+        return cls(
+            **{f.name: design[f.name] for f in fields(cls) if f.name in design}
+        )
 
     @property
     def round_trip_amplitude(self) -> float:
         """Round-trip field amplitude ``a`` implied by the propagation loss."""
         return amplitude_from_loss(self.loss_db_per_cm, self.length_um)
+
+    def self_coupling_at(self, wavelength_nm: ArrayLike) -> NDArray[np.float64]:
+        """Self-coupling ``t(λ)``, clipped to the physical range [0, 1]."""
+        detuning = np.asarray(wavelength_nm, dtype=np.float64) - (
+            self.center_wavelength_nm
+        )
+        return np.clip(
+            self.self_coupling + self.self_coupling_slope_per_nm * detuning,
+            0.0,
+            1.0,
+        )
 
 
 def amplitude_from_loss(loss_db_per_cm: float, length_um: float) -> float:
@@ -53,13 +91,17 @@ def loss_from_amplitude(amplitude: float, length_um: float) -> float:
 def effective_index(
     wavelength_nm: ArrayLike, params: RingParameters
 ) -> NDArray[np.float64]:
-    """First-order dispersive effective index, consistent with ``n_group``.
+    """Effective index to second order about the center wavelength.
 
-    Uses ``n_g = n_eff - λ dn_eff/dλ`` linearised at the center wavelength.
+    With ``x = (λ − λ0)/λ0``,
+    ``n_eff(λ) = n_eff0 − (n_g − n_eff0)·x − (λ0/2)·(dn_g/dλ)·x²``, which
+    satisfies ``n_g = n_eff − λ dn_eff/dλ`` and its derivative at ``λ0``.
     """
     wl = np.asarray(wavelength_nm, dtype=np.float64)
     lam0 = params.center_wavelength_nm
-    return params.n_eff - (params.n_group - params.n_eff) * (wl - lam0) / lam0
+    x = (wl - lam0) / lam0
+    curvature = -lam0 / 2 * params.group_index_slope_per_nm
+    return params.n_eff - (params.n_group - params.n_eff) * x + curvature * x**2
 
 
 def round_trip_phase(
@@ -72,7 +114,9 @@ def round_trip_phase(
 
 
 def all_pass_transmission_from_phase(
-    phase: ArrayLike, amplitude: float, self_coupling: float
+    phase: ArrayLike,
+    amplitude: float,
+    self_coupling: float | NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Through-port power transmission as a function of round-trip phase.
 
@@ -92,7 +136,7 @@ def all_pass_transmission(
     return all_pass_transmission_from_phase(
         round_trip_phase(wavelength_nm, params),
         params.round_trip_amplitude,
-        params.self_coupling,
+        params.self_coupling_at(wavelength_nm),
     )
 
 
