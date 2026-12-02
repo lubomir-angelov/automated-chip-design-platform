@@ -49,8 +49,8 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 | 6 | Verification and specification compliance | `verification/`, `pipeline.py` | P0 | ✅ |
 | 7 | UBC SiP-variability adapter (real data) | `characterization/ubc_sip_variability.py` | P0 | ✅ |
 | 8 | Cross-die variability analysis | `optimization/variability.py` | P1 | ⬜ |
-| 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ⬜ |
-| 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ⬜ |
+| 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ✅ |
+| 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ✅ |
 | 11 | Benchmarks, HTML reports, reproducibility | `benchmarks/`, `reports/`, `cli.py` | P0 | ⬜ |
 | 12 | AI orchestrator (tool-calling agent) | `orchestrator/` | P1 | ⬜ |
 | 13 | Application package | `docs/` | — | ⬜ |
@@ -213,23 +213,85 @@ Open issues:
 - Cross-die: the OE 2017 dataset `IME_A4_2015_02` (2074 racetracks on 34
   dies, 489 MB) — a different design, so it needs its own nominal design
   from the paper. Dies then become the held-out unit.
-- Yield estimate for a `DeviceSpec` via Monte Carlo.
+- Yield estimate for a `DeviceSpec`: the Monte Carlo machinery exists in
+  step 10 (`inverse_design.sample_figures`, `pass_mask`). What step 8 adds
+  is measured spreads (σ of n_g, loss, coupling, λ_res per die and
+  chip-wide) to replace the assumed `ProcessVariation`. Those spreads come
+  from IME data, so they are evidence of method, not CORNERSTONE numbers.
 
-### 9. CORNERSTONE PDK + GDSFactory ring cell
+### 9. CORNERSTONE PDK + GDSFactory ring cell ✅
 
-- Pin `gdsfactory` and `cspdk`; record PDK name/version in every layout.
-- Deterministic ring parametric cell (radius, gap, width) validated against
-  PDK limits; GDS export and DRC-style checks available in the open PDK.
-- Link to the compact model through the same parameters (SAX model where
-  cspdk provides one).
+- `cspdk==2.1.0` / `gdsfactory==9.51.0` as the optional `layout` extra,
+  locked in `requirements-layout.txt` (`make install-layout`). The stack is
+  ~200 packages and caps numpy (2.4.6) and pydantic (2.13.5) below the core
+  pins, so the core environment stays as it was.
+- `foundry_pdk/cornerstone.py` activates `cspdk.si220` and reads layers,
+  the `strip_cband` width (0.45 µm), minimum gap (0.2 µm, CORNERSTONE 50th
+  call, Table 6) and minimum bend radius (5 µm) from the PDK.
+- `design/planar_pic/ring.py`: `RingDesign` (radius, gap, coupler length,
+  straight length, µm) validated at the cell boundary against those limits
+  and the 1 nm grid; a cell named after its parameters wrapping cspdk's
+  `ring_single`; GDS plus a JSON manifest (design, PDK name/version, ports,
+  GDS SHA-256, checks, model prediction). The GDS is byte-identical across
+  runs.
+- `foundry_pdk/drc.py`: cspdk ships no DRC deck, so KLayout checks the one
+  rule the PDK states (WG space ≥ 0.2 µm) and that every layer is declared,
+  reporting rule, layer and bounding box. Not a foundry sign-off.
+- `compact_models/cornerstone_ring.py`: `RingDesign → RingParameters`
+  through cspdk's SAX models (strip n_eff 2.38, n_g 4.30, 3 dB/cm; self-
+  coupling and dt/dλ from the coupler table), refusing to extrapolate the
+  table. The analytic model reproduces the SAX circuit solve of the same
+  netlist to |ΔT| < 10⁻³ (once both use gdsfactory's 1 nm-rounded bend
+  lengths).
+- `photonic-eng layout-ring` / `make layout-demo`.
+- **Done:** R = 10 µm, gap 0.27 µm → 0 violations; model: FSR 7.76 nm,
+  Q 22k, ER 1.7 dB, t = 0.974 at 1550 nm.
 
-### 10. Constrained design optimization
+Deviations and limits:
 
-- Given calibrated parameters and their sensitivities, propose ring
-  geometry (radius, gap) that meets a `DeviceSpec` with maximum yield.
-- SciPy constrained optimiser first; JAX gradients only if needed.
-- Every proposal records objective, constraints, bounds, seed and stopping
-  reason, and is DRC-checked before reporting.
+- Waveguide width is not a cell parameter: it is fixed by the PDK
+  cross-section, and the coupling table only covers that width.
+- cspdk calls its coupler model semi-analytical and not foundry-validated,
+  so these numbers are design priors, not CORNERSTONE measurements. The
+  default design is strongly over-coupled (ER 1.7 dB): step 10 should choose
+  the gap.
+
+### 10. Constrained design optimization ✅
+
+- `optimization/inverse_design.py`: choose radius and gap of a
+  `RingDesign` to maximise the yield of a `DeviceSpec` on Q, ER, FSR, loss
+  or self-coupling at 1550 nm.
+- Device model: the step 9 PDK link. Fabrication: `ProcessVariation`. Each
+  device's gap error goes through the PDK coupling table, so steep, narrow
+  couplers are penalised; loss and n_g spread are added on top. **No
+  CORNERSTONE data exists here, so the defaults (σ_gap 10 nm, σ_loss
+  0.5 dB/cm, σ_ng 0.01) are labelled assumptions.** The UBC calibration
+  (IME, 500 nm width) is deliberately not substituted.
+- Optimiser: SciPy differential evolution (bounded, seeded, deterministic).
+  It runs on a logistic-smoothed yield over 200 fixed samples, which also
+  centres the design inside a 100 % plateau. The reported yield is the hard
+  pass fraction on 2000 independent samples (seed + 1), with its binomial
+  error.
+- The result is snapped to the 1 nm grid and validated against the PDK.
+  `photonic-eng design-ring` / `make design-demo` then writes the layout,
+  runs the checks and saves `proposal.json`: objective, spec, variation,
+  bounds, seed, stopping reason, iterations, yield, nominal margins,
+  parameters on a bound, and the layout hash and check results.
+- **Done:** spec `configs/specs/cornerstone_ring_design.json` (Q ≥ 15k,
+  ER ≥ 10 dB, FSR ≥ 6 nm), radius ≥ 10 µm → R = 10.655 µm, gap 0.407 µm,
+  yield 99.2 ± 0.2 % (converged in 21 generations, ~3 s), 0 check
+  violations. The step 9 default (R 10 µm, gap 0.27 µm) yields 0 %.
+
+Limits:
+
+- The model has no bend-radiation loss, so with the PDK's 5 µm floor the
+  radius runs to the bound (R = 5.0 µm, yield 99.05 %). Proposals flag
+  parameters that end on a bound; the demo uses cspdk's default 10 µm
+  radius as the floor. A radius-dependent loss term, or measured loss per
+  radius, would remove that floor.
+- Resonance wavelength is not optimised: it varies by more than an FSR
+  across a chip (step 7), so it needs tuning or the step 8 spatial model.
+- JAX gradients were not needed: a 2-D search converges in seconds.
 
 ### 11. Benchmarks, HTML reports, reproducibility
 
@@ -269,7 +331,11 @@ Open issues:
 | ------ | ----- | ------ |
 | 29 Nov – 6 Dec | 0–7 | ✅ done 2 Dec |
 | 7–13 Dec | 8 | ⬜ |
-| 14–20 Dec | 9–10 | ⬜ |
+| 14–20 Dec | 9–10 | ✅ done 2 Dec |
 | 21–27 Dec | 11 | ⬜ |
 | 28 Dec – 2 Jan | 12, 13 draft | ⬜ |
 | 3–4 Jan | 13, submission | ⬜ |
+
+Steps 9–10 were done before step 8, on branch
+`feature/gds_pdk_design_integration`, because the layout and design half of
+the loop did not depend on it. Step 8 is next, then step 11.

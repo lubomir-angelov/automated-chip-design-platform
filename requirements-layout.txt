@@ -1,0 +1,799 @@
+# Pinned, tested environment for the `layout` extra (step 9), Python 3.13.
+# The layout stack caps numpy and pydantic below requirements.txt; this file
+# is the whole environment, not an add-on. Regenerate with:
+#   uv pip compile pyproject.toml --extra dev --extra layout \
+#     --python-version 3.13 --no-header -o requirements-layout.txt
+absl-py==2.5.1
+    # via optax
+aenum==3.1.17
+    # via kfactory
+altair==6.3.0
+    # via gdsfactoryplus
+annotated-doc==0.0.7
+    # via
+    #   fastapi
+    #   typer
+annotated-types==0.8.0
+    # via pydantic
+anyio==4.16.0
+    # via
+    #   fastapi
+    #   httpx
+    #   starlette
+    #   watchfiles
+arrow==1.4.0
+    # via cookiecutter
+ast-serialize==0.13.1
+    # via mypy
+asttokens==3.0.2
+    # via stack-data
+attrs==26.1.0
+    # via
+    #   gdsfactory
+    #   jsonschema
+    #   referencing
+autograd==1.9.1
+    # via tidy3d
+binaryornot==0.6.0
+    # via cookiecutter
+bokeh==3.10.2
+    # via gdsfactoryplus
+boto3==1.44.17
+    # via tidy3d
+botocore==1.44.17
+    # via
+    #   boto3
+    #   s3transfer
+cachebox==6.2.11
+    # via deepdiff
+cachetools==7.1.8
+    # via kfactory
+certifi==2026.11.20
+    # via
+    #   httpcore
+    #   httpx
+    #   requests
+cffi==2.1.1
+    # via pygit2
+charset-normalizer==3.5.3
+    # via
+    #   requests
+    #   trimesh
+circulax==0.2.7
+    # via cspdk
+click==8.5.1
+    # via
+    #   cookiecutter
+    #   dask
+    #   granian
+    #   tidy3d
+    #   uvicorn
+cloudpickle==3.1.3
+    # via
+    #   dask
+    #   joblib
+colorlog==6.12.0
+    # via trimesh
+comm==0.2.3
+    # via
+    #   ipykernel
+    #   ipywidgets
+contourpy==1.4.0
+    # via matplotlib
+cookiecutter==2.7.1
+    # via gdsfactoryplus
+cspdk==2.1.0
+    # via photonic-engineering (pyproject.toml)
+cycler==0.12.1
+    # via matplotlib
+dask==2026.11.0
+    # via tidy3d
+debugpy==1.8.22
+    # via ipykernel
+decorator==5.3.2
+    # via ipython
+deepdiff==9.2.1
+    # via gdsfactoryplus
+diffrax==0.7.2
+    # via circulax
+doroutes==1.6.1
+    # via gdsfactoryplus
+doweb==1.7.3
+    # via gdsfactoryplus
+embreex==4.4.0.post1
+    # via trimesh
+equinox==0.13.8
+    # via
+    #   circulax
+    #   diffrax
+    #   lineax
+    #   optimistix
+executing==2.3.0
+    # via stack-data
+fastapi==0.165.0
+    # via doweb
+femwell==0.1.12
+    # via gplugins
+filelock==3.32.7
+    # via tidy3d
+flexcache==0.3
+    # via pint
+flexparser==0.4
+    # via pint
+fonttools==4.69.1
+    # via matplotlib
+freetype-py==2.5.1
+    # via gdsfactory
+frozendict==2.5.1
+    # via gdsfactoryplus
+fsspec==2026.9.0
+    # via dask
+gdsfactory==9.51.0
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   cspdk
+    #   gdsfactoryplus
+    #   gplugins
+gdsfactoryplus==1.5.7
+    # via cspdk
+gdstk==1.0.2
+    # via
+    #   gplugins
+    #   meshwell
+gmsh==4.15.2
+    # via
+    #   femwell
+    #   meshwell
+    #   pygmsh
+gplugins==2.1.5
+    # via cspdk
+granian==2.8.9
+    # via gdsfactoryplus
+graphviz==0.21
+    # via gdsfactory
+gunicorn==27.0.1
+    # via gdsfactoryplus
+h11==0.16.0
+    # via
+    #   httpcore
+    #   uvicorn
+h5netcdf==1.8.3
+    # via tidy3d
+h5py==3.16.0
+    # via tidy3d
+httpcore==1.0.9
+    # via httpx
+httptools==0.9.0
+    # via uvicorn
+httpx==0.29.0
+    # via
+    #   gdsfactoryplus
+    #   trimesh
+idna==3.20
+    # via
+    #   anyio
+    #   httpx
+    #   requests
+imageio==2.38.2
+    # via scikit-image
+importlib-metadata==9.1.0
+    # via tidy3d
+iniconfig==2.3.1
+    # via pytest
+ipyevents==2.0.4
+    # via kfactory
+ipykernel==7.4.0
+    # via gdsfactory
+ipython==9.15.0
+    # via
+    #   ipykernel
+    #   ipywidgets
+    #   kfactory
+ipython-pygments-lexers==1.1.1
+    # via ipython
+ipytree==0.2.2
+    # via kfactory
+ipywidgets==8.1.9
+    # via
+    #   ipyevents
+    #   ipytree
+    #   kfactory
+jax==0.9.2
+    # via
+    #   circulax
+    #   diffrax
+    #   equinox
+    #   gdsfactoryplus
+    #   jaxellip
+    #   klujax
+    #   lineax
+    #   optax
+    #   optimistix
+    #   sax
+jaxellip==0.0.1
+    # via sax
+jaxlib==0.9.2
+    # via
+    #   jax
+    #   klujax
+    #   optax
+jaxtyping==0.3.11
+    # via
+    #   diffrax
+    #   equinox
+    #   klujax
+    #   lineax
+    #   optimistix
+    #   sax
+jedi==0.20.1
+    # via ipython
+jinja2==3.1.6
+    # via
+    #   altair
+    #   bokeh
+    #   cookiecutter
+    #   doweb
+    #   gdsfactory
+jmespath==1.1.0
+    # via
+    #   boto3
+    #   botocore
+joblib==1.6.0
+    # via tidy3d
+jsonschema==4.26.0
+    # via
+    #   altair
+    #   trimesh
+jsonschema-specifications==2025.9.1
+    # via jsonschema
+jupyter-client==8.10.0
+    # via ipykernel
+jupyter-core==5.9.1
+    # via
+    #   ipykernel
+    #   jupyter-client
+jupyterlab-widgets==3.0.17
+    # via ipywidgets
+kfactory==3.0.4
+    # via
+    #   doroutes
+    #   gdsfactory
+    #   gdsfactoryplus
+kfnetlist==0.3.0
+    # via
+    #   circulax
+    #   kfactory
+kiwisolver==1.5.1
+    # via matplotlib
+klayout==0.30.14
+    # via
+    #   doweb
+    #   kfactory
+klujax==0.5.3
+    # via
+    #   circulax
+    #   cspdk
+    #   gdsfactoryplus
+    #   sax
+kwasm==0.3.4
+    # via doroutes
+lark==1.3.1
+    # via sax
+lazy-loader==0.6
+    # via
+    #   gdsfactoryplus
+    #   scikit-image
+librt==0.17.0
+    # via mypy
+lineax==0.1.0
+    # via
+    #   circulax
+    #   diffrax
+    #   optimistix
+locket==1.0.0
+    # via partd
+loguru==0.7.3
+    # via
+    #   doweb
+    #   gdsfactory
+    #   kfactory
+lxml==6.2.1
+    # via trimesh
+manifold3d==3.5.5
+    # via trimesh
+mapbox-earcut==2.1.0
+    # via
+    #   gdsfactory
+    #   trimesh
+markdown-it-py==4.3.0
+    # via rich
+markupsafe==3.0.4
+    # via jinja2
+matplotlib==3.11.2
+    # via
+    #   circulax
+    #   femwell
+    #   gdsfactory
+    #   sax
+    #   tidy3d
+matplotlib-inline==0.2.2
+    # via
+    #   ipykernel
+    #   ipython
+mdurl==0.1.2
+    # via markdown-it-py
+meshio==5.3.5
+    # via
+    #   meshwell
+    #   pygmsh
+meshwell==2.1.1
+    # via
+    #   femwell
+    #   gplugins
+ml-dtypes==0.7.0
+    # via
+    #   jax
+    #   jaxlib
+mpmath==1.3.0
+    # via sympy
+mypy==2.4.1
+    # via photonic-engineering (pyproject.toml)
+mypy-extensions==1.2.0
+    # via
+    #   librt
+    #   mypy
+narwhals==2.30.0
+    # via
+    #   altair
+    #   bokeh
+natsort==8.4.0
+    # via
+    #   gdsfactory
+    #   sax
+nest-asyncio2==1.7.4
+    # via ipykernel
+networkx==3.7
+    # via
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   sax
+    #   scikit-image
+    #   trimesh
+numpy==2.4.6
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   autograd
+    #   bokeh
+    #   circulax
+    #   contourpy
+    #   doroutes
+    #   embreex
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   gdstk
+    #   gplugins
+    #   h5netcdf
+    #   h5py
+    #   imageio
+    #   jax
+    #   jaxlib
+    #   klujax
+    #   manifold3d
+    #   mapbox-earcut
+    #   matplotlib
+    #   meshio
+    #   ml-dtypes
+    #   numpy-typing-compat
+    #   optax
+    #   optype
+    #   pandas
+    #   pandas-stubs
+    #   pycollada
+    #   pygmsh
+    #   sax
+    #   scikit-fem
+    #   scikit-image
+    #   scikit-rf
+    #   scipy
+    #   shapely
+    #   tidy3d
+    #   tifffile
+    #   trimesh
+    #   vhacdx
+    #   vlsirtools
+    #   xarray
+numpy-typing-compat==20260602.2.4
+    # via optype
+opentelemetry-api==1.45.3
+    # via fastapi
+opt-einsum==3.4.0
+    # via jax
+optax==0.2.9
+    # via sax
+optimistix==0.1.0
+    # via
+    #   circulax
+    #   diffrax
+optype==0.19.0
+    # via scipy-stubs
+orderly-set==5.5.0
+    # via deepdiff
+orjson==3.13.0
+    # via
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   sax
+packaging==26.4
+    # via
+    #   altair
+    #   bokeh
+    #   dask
+    #   gdsfactoryplus
+    #   h5netcdf
+    #   ipykernel
+    #   lazy-loader
+    #   matplotlib
+    #   pytest
+    #   scikit-image
+    #   xarray
+pandas==3.1.2
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   gdsfactory
+    #   sax
+    #   scikit-rf
+    #   tidy3d
+    #   vlsirtools
+    #   xarray
+pandas-stubs==3.1.0.261029
+    # via photonic-engineering (pyproject.toml)
+parso==0.8.7
+    # via jedi
+partd==1.4.2
+    # via dask
+pathspec==1.1.1
+    # via mypy
+pexpect==4.9.0
+    # via ipython
+pillow==13.0.0
+    # via
+    #   bokeh
+    #   imageio
+    #   matplotlib
+    #   scikit-image
+    #   trimesh
+pint==0.26.2
+    # via gplugins
+pip==26.3
+    # via pip-system-certs
+pip-system-certs==5.3
+    # via gdsfactoryplus
+platformdirs==4.14.9
+    # via
+    #   jupyter-core
+    #   pint
+pluggy==1.7.0
+    # via pytest
+prompt-toolkit==3.0.53
+    # via ipython
+protobuf==4.25.9
+    # via vlsir
+psutil==7.2.2
+    # via ipython
+ptyprocess==0.7.0
+    # via pexpect
+pure-eval==0.2.4
+    # via stack-data
+pyarrow==26.0.1
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   gdsfactoryplus
+pycollada==0.9.3
+    # via trimesh
+pycparser==3.12
+    # via cffi
+pydantic==2.13.5
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   doweb
+    #   fastapi
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   kfactory
+    #   meshwell
+    #   pydantic-extra-types
+    #   pydantic-settings
+    #   sax
+    #   tidy3d
+pydantic-core==2.46.5
+    # via pydantic
+pydantic-extra-types==2.11.1
+    # via
+    #   doweb
+    #   gdsfactory
+    #   kfactory
+pydantic-settings==2.16.3
+    # via
+    #   doweb
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   kfactory
+    #   tidy3d
+pydot==4.0.1
+    # via gdsfactoryplus
+pygit2==1.21.0
+    # via
+    #   gdsfactory
+    #   kfactory
+pyglet==2.1.19
+    # via gdsfactory
+pygments==2.21.0
+    # via
+    #   ipython
+    #   ipython-pygments-lexers
+    #   pytest
+    #   rich
+pygmsh==7.1.17
+    # via femwell
+pyjwt==2.15.1
+    # via tidy3d
+pyparsing==3.3.3
+    # via
+    #   matplotlib
+    #   pydot
+pyroots==0.5.0
+    # via tidy3d
+pytest==9.2.0
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   gdsfactoryplus
+python-dateutil==2.9.0.post0
+    # via
+    #   arrow
+    #   botocore
+    #   jupyter-client
+    #   matplotlib
+    #   pandas
+    #   pycollada
+python-dotenv==1.2.4
+    # via
+    #   pydantic-settings
+    #   uvicorn
+python-slugify==9.2.0
+    # via cookiecutter
+pytz==2026.6
+    # via gplugins
+pyyaml==6.0.4
+    # via
+    #   bokeh
+    #   cookiecutter
+    #   dask
+    #   gdsfactory
+    #   responses
+    #   sax
+    #   tidy3d
+    #   uvicorn
+pyzmq==27.3.0
+    # via
+    #   ipykernel
+    #   jupyter-client
+qrcode==8.2
+    # via gdsfactory
+rapidfuzz==3.14.7
+    # via kfactory
+rectangle-packer==2.1.1
+    # via kfactory
+rectpack==0.2.2
+    # via gdsfactory
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+requests==2.34.2
+    # via
+    #   cookiecutter
+    #   kfactory
+    #   responses
+    #   tidy3d
+responses==0.26.3
+    # via tidy3d
+rich==14.3.4
+    # via
+    #   cookiecutter
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   meshio
+    #   tidy3d
+    #   typer
+rpds-py==2026.9.1
+    # via
+    #   jsonschema
+    #   referencing
+rtree==1.4.1
+    # via trimesh
+ruamel-yaml==0.19.1
+    # via
+    #   kfactory
+    #   ruamel-yaml-string
+ruamel-yaml-string==0.1.1
+    # via kfactory
+ruff==0.17.6
+    # via photonic-engineering (pyproject.toml)
+s3transfer==0.19.3
+    # via boto3
+sax==0.18.2
+    # via
+    #   circulax
+    #   gdsfactoryplus
+    #   gplugins
+scikit-fem==12.0.2
+    # via femwell
+scikit-image==0.26.0
+    # via gdsfactory
+scikit-rf==1.13.0
+    # via
+    #   circulax
+    #   sax
+scipy==1.18.1
+    # via
+    #   photonic-engineering (pyproject.toml)
+    #   circulax
+    #   gdsfactory
+    #   jax
+    #   jaxlib
+    #   kfactory
+    #   scikit-fem
+    #   scikit-image
+    #   scikit-rf
+    #   tidy3d
+    #   trimesh
+scipy-stubs==1.18.1.1
+    # via photonic-engineering (pyproject.toml)
+semver==3.2.0
+    # via kfactory
+shapely==2.2.0
+    # via
+    #   doroutes
+    #   gdsfactory
+    #   meshwell
+    #   tidy3d
+    #   trimesh
+shellingham==1.5.4
+    # via typer
+six==1.17.0
+    # via python-dateutil
+stack-data==0.6.3
+    # via ipython
+starlette==1.10.0
+    # via fastapi
+svg-path==7.1
+    # via trimesh
+sympy==1.14.0
+    # via sax
+text-unidecode==1.3
+    # via python-slugify
+tidy3d==2.11.2
+    # via gplugins
+tifffile==2026.11.26
+    # via scikit-image
+toml==0.10.2
+    # via
+    #   gdsfactoryplus
+    #   tidy3d
+tomlkit==0.14.0
+    # via tidy3d
+toolz==1.2.0
+    # via
+    #   dask
+    #   gdsfactory
+    #   kfactory
+    #   partd
+tornado==6.6.1
+    # via
+    #   bokeh
+    #   ipykernel
+    #   jupyter-client
+tqdm==4.70.1
+    # via
+    #   gdsfactoryplus
+    #   gplugins
+    #   meshwell
+    #   sax
+traitlets==5.16.1
+    # via
+    #   ipykernel
+    #   ipython
+    #   ipywidgets
+    #   jupyter-client
+    #   jupyter-core
+    #   matplotlib-inline
+trimesh==5.2.2
+    # via
+    #   gdsfactory
+    #   gdsfactoryplus
+typer==0.27.3
+    # via
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   kfactory
+    #   kwasm
+types-pyyaml==6.0.12.20261122
+    # via gdsfactory
+typing-extensions==4.16.0
+    # via
+    #   altair
+    #   anyio
+    #   circulax
+    #   diffrax
+    #   equinox
+    #   fastapi
+    #   flexcache
+    #   flexparser
+    #   gdsfactory
+    #   gdsfactoryplus
+    #   jupyter-client
+    #   lineax
+    #   mypy
+    #   opentelemetry-api
+    #   optimistix
+    #   pint
+    #   pydantic
+    #   pydantic-core
+    #   pydantic-extra-types
+    #   pydantic-settings
+    #   sax
+    #   scikit-rf
+    #   tidy3d
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via
+    #   fastapi
+    #   pydantic
+    #   pydantic-settings
+tzdata==2026.6
+    # via arrow
+urllib3==2.8.0
+    # via
+    #   botocore
+    #   requests
+    #   responses
+uvicorn==0.55.0
+    # via doweb
+uvloop==0.23.0
+    # via uvicorn
+vhacdx==0.1.1
+    # via trimesh
+vlsir==7.0.0
+    # via
+    #   gdsfactoryplus
+    #   vlsirtools
+vlsirtools==7.0.0
+    # via gdsfactoryplus
+wadler-lindig==0.1.8
+    # via
+    #   diffrax
+    #   equinox
+    #   jaxtyping
+watchdog==6.0.0
+    # via gdsfactory
+watchfiles==1.3.0
+    # via uvicorn
+wcwidth==0.9.5
+    # via prompt-toolkit
+websocket-client==1.9.2
+    # via gdsfactoryplus
+websockets==17.4
+    # via uvicorn
+widgetsnbextension==4.0.16
+    # via ipywidgets
+xarray==2026.4.0
+    # via
+    #   gplugins
+    #   sax
+    #   tidy3d
+xxhash==4.1.0
+    # via trimesh
+xyzservices==2026.9.1
+    # via bokeh
+zipp==4.1.2
+    # via importlib-metadata

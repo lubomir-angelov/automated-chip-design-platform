@@ -1,0 +1,8 @@
+{
+  "name": "cornerstone-ring-notch",
+  "limits": [
+    {"quantity": "loaded_q", "minimum": 15000},
+    {"quantity": "extinction_ratio_db", "minimum": 10.0, "unit": "dB"},
+    {"quantity": "fsr_nm", "minimum": 6.0, "unit": "nm"}
+  ]
+}

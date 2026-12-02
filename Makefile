@@ -1,11 +1,15 @@
 PYTHON ?= .venv/bin/python
 
 .DEFAULT_GOAL := check
-.PHONY: install lint format typecheck test check demo ubc-data ubc-analysis
+.PHONY: install install-layout lint format typecheck test check demo ubc-data ubc-analysis layout-demo design-demo
 
 install:  ## Create .venv with pinned dependencies and the package
 	uv venv --allow-existing .venv
 	uv pip install --python $(PYTHON) -r requirements.txt -e .
+
+install-layout:  ## Same, plus the CORNERSTONE PDK / GDS stack (~200 packages)
+	uv venv --allow-existing .venv
+	uv pip install --python $(PYTHON) -r requirements-layout.txt -e .
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -46,3 +50,14 @@ ubc-analysis: ubc-data  ## Ingest the chip and analyse it with 2 mm spatial hold
 	$(PYTHON) -m photonic_engineering.cli analyze --registry experiments/ubc_registry \
 		--dataset ubc-sip-variability/$(UBC_CHIP) --output experiments/ubc_analysis \
 		--tile-mm 2 --dispersion --spec configs/specs/mrr_filter_example.json
+
+layout-demo:  ## CORNERSTONE Si220 ring GDS + manifest (needs install-layout)
+	$(PYTHON) -m photonic_engineering.cli layout-ring --radius-um 10 --gap-um 0.27 \
+		--output experiments/layout
+
+# The 10 um floor is cspdk's default strip radius: the model has no bend
+# radiation loss, so it would otherwise favour the 5 um PDK minimum.
+design-demo:  ## Max-yield ring for a spec, with its layout (needs install-layout)
+	$(PYTHON) -m photonic_engineering.cli design-ring \
+		--spec configs/specs/cornerstone_ring_design.json --min-radius-um 10 \
+		--output experiments/design
