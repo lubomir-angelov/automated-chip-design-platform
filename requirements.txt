@@ -1,0 +1,12 @@
+# Pinned, tested environment (Python 3.13). Ranges live in pyproject.toml.
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+pyarrow==26.0.1
+pydantic==2.14.4
+# Development and quality tools
+pytest==9.2.0
+ruff==0.17.6
+mypy==2.4.1
+pandas-stubs==3.1.0.261029
+scipy-stubs==1.18.1.1
