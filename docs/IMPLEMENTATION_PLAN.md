@@ -265,11 +265,11 @@ Open issues:
 
 ## Schedule
 
-| Period | Steps |
-| ------ | ----- |
-| 29 Nov – 6 Dec | 0–7 (done 2 Dec) |
-| 7–13 Dec | 4–5 |
-| 14–20 Dec | 6–8 |
-| 21–27 Dec | 9–10 |
-| 28 Dec – 2 Jan | 11–12 |
-| 3–4 Jan | 13, submission |
+| Period | Steps | Status |
+| ------ | ----- | ------ |
+| 29 Nov – 6 Dec | 0–7 | ✅ done 2 Dec |
+| 7–13 Dec | 8 | ⬜ |
+| 14–20 Dec | 9–10 | ⬜ |
+| 21–27 Dec | 11 | ⬜ |
+| 28 Dec – 2 Jan | 12, 13 draft | ⬜ |
+| 3–4 Jan | 13, submission | ⬜ |
