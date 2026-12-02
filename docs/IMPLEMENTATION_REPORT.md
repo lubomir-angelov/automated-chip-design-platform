@@ -9,8 +9,9 @@ this report records the outcome of each branch.
 | `feature/init` (merged in PR #1) | 0–5 | ✅ |
 | `feature/next_steps` (merged in PR #2) | 6–7 | ✅ |
 | `feature/gds_pdk_design_integration` | 9–10 | ✅ |
-| `feature/variability` | 8 | ✅ |
-| next | 11–13 | ⬜ (see the plan) |
+| `feature/variability` (merged in PR #4) | 8 | ✅ |
+| `feature/benchmarks_and_orchestrator` | 11 | ✅ (12 next) |
+| next | 12–13 | ⬜ (see the plan) |
 
 All figures below come from runs on 2 Dec 2026, with Python 3.13 and the
 versions pinned in `requirements.txt`. Steps 9–10 need the optional
@@ -448,16 +449,103 @@ measurements repeat to 3 pm.
 
 ---
 
+## Branch `feature/benchmarks_and_orchestrator`: step 11
+
+### 1. Summary
+Benchmarks are now config-driven and reproducible. `photonic-eng
+benchmark SUITE.toml` runs a suite of existing commands into a run
+directory, which records:
+
+- the config and its SHA-256;
+- the git SHA, branch and dirty flag;
+- Python, platform and package versions;
+- the SHA-256 of every input file, and a fingerprint of each dataset;
+- per-stage logs, outputs and times;
+- deterministic metrics and acceptance results;
+- a self-contained HTML report.
+
+`compare-runs` (or `--reference`) checks that a rerun reproduces every
+metric within the suite's tolerance.
+
+**On all datasets** (`benchmarks/acceptance.toml`, about 90 s):
+- 12 of 14 acceptance targets pass.
+- Two held-out reductions miss the 50 % target: wafer self-coupling
+  (−46 %) and chip-10 loss (−49 %). Both match the earlier results.
+- Two reruns reproduced all metrics with no difference.
+
+Building this exposed a reproducibility defect (see 3).
+
+### 2. Files Changed
+- **New:**
+  - `src/photonic_engineering/benchmarks/`: `config.py`, `runner.py`,
+    `metrics.py`, `report.py`.
+  - `benchmarks/demo.toml` and `benchmarks/acceptance.toml`, replacing
+    `benchmarks/.gitkeep`.
+  - `tests/test_benchmarks.py` (11 tests).
+- **Modified:**
+  - `cli.py`: new `benchmark` and `compare-runs` commands.
+  - `Makefile`: new `benchmark-demo` and `benchmark` targets, with
+    `REFERENCE=`.
+  - `README.md` and the plan.
+
+### 3. Behavior Changes
+- New commands. Both exit 1 when a stage fails, a target fails or a metric
+  differs from the reference. An invalid suite is a usage error (exit 2).
+  Existing commands are unchanged.
+- **Stages run as subprocesses.** A first version called the CLI in
+  process. There, `design-ring` after `layout-ring` wrote a different GDS
+  (SHA-256 `c3c89b…` instead of `857d1c…`), presumably from gdsfactory's
+  process-wide cell state. Separate processes reproduce the standalone
+  `make layout-demo` and `design-demo` hashes. `layout-ring` and
+  `design-ring` on their own were not affected.
+- New run outputs go to `experiments/benchmarks/` and `reports/`, both
+  git-ignored. The UBC stages share `experiments/ubc_registry`, where
+  ingestion is idempotent.
+
+### 4. Verification
+- **`make check`** (layout environment): Ruff clean, mypy (strict) clean
+  on 51 files, all 78 tests pass.
+- **`make benchmark-demo`**, twice, the second with `REFERENCE=`: 3 stages
+  ok, 6/6 targets pass, and "every metric agrees".
+- **`make benchmark`** (approved full-data run), then a rerun with
+  `REFERENCE=`:
+  - 10/10 stages ok; 12/14 targets pass.
+  - 0 metric differences.
+  - Dataset fingerprints for 48 synthetic, 371 chip-10, 2074 wafer
+    run-1 and 244 wafer run-2 spectra.
+  - Layout and design GDS SHA-256 `a04a6b…` and `857d1c…`.
+- **The report** was rendered in headless Chromium and checked by eye.
+  Label collisions were fixed: a negative bar's value, and values on the
+  target line.
+
+### 5. Skipped Checks
+- **Core environment** (`requirements.txt` only): not rerun. The new
+  package imports only core dependencies, and the layout stages skip when
+  gdsfactory is absent. That skip path is not covered by a test, because
+  the dev environment has the extra.
+- **A layout-extra Docker image:** not added. The image stays core-only.
+
+### 6. Assumptions and Risks
+- **Tolerance:** rtol 10⁻⁶ is tight enough to catch real changes. Results
+  across different BLAS builds or CPUs were not tested and may need a
+  looser tolerance.
+- **The shared UBC registry:** it is append-only, and the dataset
+  fingerprint detects any change to the spectra a run used.
+- **Targets:** the acceptance targets apply the plan's 50 % to each
+  calibrated quantity separately. The two that fail show the known limits
+  of loss and coupling identifiability; they were not tuned.
+
+---
+
 ## Next steps
 
 Completion criteria and the schedule are in `IMPLEMENTATION_PLAN.md`. In
 order:
 
-1. **Step 11, benchmarks, HTML reports and run directories.** These should
-   cover the demo, the UBC chip and wafer analyses, `layout-demo` and
-   `design-demo`. Docker now builds, and Step 11 can add a layout-extra
-   image.
-2. **Steps 12–13:** the orchestrator, then the application package.
+1. **Step 12, the orchestrator:** expose the commands as typed tools. The
+   benchmark runner is a ready tool for "run and report". Layout tools need
+   process isolation (step 11, finding 1).
+2. **Step 13:** the application package, linking the acceptance report.
 
 Open items carried forward:
 - Bend-radiation loss is missing from the design model.

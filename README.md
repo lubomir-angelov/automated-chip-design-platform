@@ -21,7 +21,18 @@ make ubc-wafer-analysis  # real data: IME wafer, 2074 rings on 34 dies (489 MB d
 make install-layout  # adds the CORNERSTONE PDK / GDS stack (optional, ~200 packages)
 make layout-demo     # CORNERSTONE Si220 ring GDS + manifest with model prediction
 make design-demo     # max-yield radius/gap for a spec, plus its checked layout
+
+make benchmark-demo  # synthetic + CORNERSTONE suite: run directory + HTML report
+make benchmark       # acceptance criteria on all datasets (downloads UBC data)
+make benchmark REFERENCE=experiments/benchmarks/<run>  # also check it reproduces
 ```
+
+A benchmark suite (`benchmarks/*.toml`) runs `photonic-eng` commands into a
+run directory under `experiments/benchmarks/`, which records the config,
+git SHA, package versions, input and dataset hashes, metrics and acceptance
+results, and writes a self-contained `report.html` (also copied to
+`reports/`). `photonic-eng compare-runs REF RUN` checks that two runs agree
+within the suite's tolerance.
 
 The demo uses **synthetic** spectra only; its output is not a measured
 result. The UBC data was fabricated by IME A*STAR (not CORNERSTONE); results
@@ -63,13 +74,14 @@ src/photonic_engineering/
 │   └── synthetic_measurement.py
 ├── optimization/            calibration, yield-maximising ring design
 ├── verification/            device specs, held-out evaluation
+├── benchmarks/              suites, run directories, metrics, HTML report
 ├── design/planar_pic/       CORNERSTONE ring cell, GDS + manifest
 ├── manufacturing/foundry_pdk/ cspdk Si220 identity, KLayout checks
 ├── orchestrator/            (planned: LLM tool-calling agent)
 ├── pipeline.py              per-device and per-dataset analysis
 ├── fitting.py               least-squares covariance helpers
 └── cli.py                   `photonic-eng` entry point
-configs/  datasets/  benchmarks/  experiments/  reports/  tests/  docs/
+configs/  datasets/  benchmarks/ (suite TOMLs)  experiments/  reports/  tests/  docs/
 ```
 
 `datasets/`, `experiments/` and `reports/` are git-ignored apart from their

@@ -39,6 +39,7 @@ from photonic_engineering.verification.specification import (
 )
 
 if TYPE_CHECKING:  # the layout extra is optional at run time
+    from photonic_engineering.benchmarks.metrics import MetricDifference
     from photonic_engineering.design.planar_pic.ring import RingLayout
 
 logger = logging.getLogger(__name__)
@@ -471,6 +472,75 @@ def _print_variability(report: dict[str, object]) -> None:
         )
 
 
+def benchmark(
+    config: Path, runs_dir: Path, reports_dir: Path, reference: Path | None
+) -> int:
+    """Runs a benchmark suite and prints its outcome (plan step 11).
+
+    Writes a run directory under ``runs_dir`` and copies its HTML report to
+    ``reports_dir/<run id>.html``.
+
+    Returns:
+        The number of failed stages, failed targets and, with a reference
+        run, differing metrics.
+    """
+    from photonic_engineering.benchmarks.runner import run_suite
+
+    result = run_suite(config, runs_dir, reference)
+    for outcome in result.outcomes:
+        detail = f"  {outcome.detail}" if outcome.detail else ""
+        print(
+            f"{outcome.name:<24}{outcome.status:<9}"
+            f"{outcome.seconds:>8.1f} s{detail}"
+        )
+    print()
+    for row in result.acceptance:
+        value = "n/a" if row["value"] is None else f"{row['value']:.4g}"
+        print(
+            f"{row['status']:<14}{row['criterion']} ({row['metric']} = {value})"
+        )
+    failures = sum(o.status == "failed" for o in result.outcomes)
+    failures += sum(bool(row["status"] == "fail") for row in result.acceptance)
+    if result.differences is not None:
+        _print_differences(result.differences)
+        failures += len(result.differences)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report = reports_dir / f"{result.run_dir.name}.html"
+    report.write_bytes((result.run_dir / "report.html").read_bytes())
+    print(f"\nRun directory {result.run_dir}/, report {report}")
+    return failures
+
+
+def compare_runs(
+    reference: Path, run: Path, rtol: float | None, atol: float | None
+) -> int:
+    """Prints the metrics that differ between two runs; returns their count."""
+    from photonic_engineering.benchmarks.config import Tolerance
+    from photonic_engineering.benchmarks.runner import compare_runs as compare
+
+    tolerance = None
+    if rtol is not None or atol is not None:
+        tolerance = Tolerance.model_validate(
+            {
+                key: value
+                for key, value in (("rtol", rtol), ("atol", atol))
+                if value is not None
+            }
+        )
+    differences = compare(reference, run, tolerance)
+    _print_differences(differences)
+    return len(differences)
+
+
+def _print_differences(differences: "list[MetricDifference]") -> None:
+    if not differences:
+        print("\nReproduced: every metric agrees with the reference run.")
+        return
+    print(f"\n{len(differences)} metric(s) differ from the reference run:")
+    for d in differences:
+        print(f"  {d.stage}.{d.metric}: {d.reference!r} -> {d.value!r}")
+
+
 def _print_medians(summary: pd.DataFrame) -> None:
     columns = [
         "loaded_q",
@@ -601,6 +671,33 @@ def main(argv: list[str] | None = None) -> None:
         help="A re-measurement of the same devices, for repeatability.",
     )
 
+    bench = commands.add_parser(
+        "benchmark",
+        help="Run a benchmark suite (benchmarks/*.toml) into a run "
+        "directory with provenance, metrics and an HTML report.",
+    )
+    bench.add_argument("config", type=Path)
+    bench.add_argument(
+        "--runs-dir", type=Path, default=Path("experiments/benchmarks")
+    )
+    bench.add_argument("--reports-dir", type=Path, default=Path("reports"))
+    bench.add_argument(
+        "--reference",
+        type=Path,
+        help="An earlier run directory of the same suite to compare with.",
+    )
+
+    compare = commands.add_parser(
+        "compare-runs",
+        help="Check that a run reproduces a reference run's metrics.",
+    )
+    compare.add_argument("reference", type=Path)
+    compare.add_argument("run", type=Path)
+    compare.add_argument(
+        "--rtol", type=float, help="Default: the run's suite tolerance."
+    )
+    compare.add_argument("--atol", type=float)
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
@@ -637,6 +734,26 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as error:  # spec or bounds the model cannot serve
             parser.error(str(error))
         if violations:
+            raise SystemExit(1)
+        return
+    if args.command == "benchmark":
+        try:
+            failures = benchmark(
+                args.config, args.runs_dir, args.reports_dir, args.reference
+            )
+        except (OSError, ValueError) as error:  # unreadable or invalid suite
+            parser.error(str(error))
+        if failures:
+            raise SystemExit(1)
+        return
+    if args.command == "compare-runs":
+        try:
+            differences = compare_runs(
+                args.reference, args.run, args.rtol, args.atol
+            )
+        except (OSError, ValueError, KeyError) as error:  # not a run directory
+            parser.error(str(error))
+        if differences:
             raise SystemExit(1)
         return
     registry = MeasurementRegistry(args.registry)

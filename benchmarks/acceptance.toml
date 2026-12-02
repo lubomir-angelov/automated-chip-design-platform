@@ -1,0 +1,153 @@
+# Acceptance benchmark: the plan's acceptance criteria on synthetic data,
+# both UBC SiP-variability datasets and the CORNERSTONE design flow.
+#   make benchmark          (downloads the UBC archives first: 68 + 489 MB)
+# UBC data: lukasc-ubc/SiP-variability (MIT licence), fabricated by
+# IME A*STAR, not CORNERSTONE. Ingestion into the shared registry is
+# idempotent; per-device analysis takes a few minutes with 8 workers.
+name = "acceptance"
+description = "Plan acceptance criteria: synthetic calibration, the UBC chip-10 and IME wafer measurements (IME A*STAR fabrication), and the CORNERSTONE layout and design flow."
+seed = 0
+workers = 8
+
+[tolerance]
+rtol = 1e-6
+atol = 1e-9
+
+[[stages]]
+name = "synthetic_demo"
+command = "demo"
+description = "6 synthetic dies x 8 rings with a process bias from design intent; held-out dies. Synthetic data, not measurements."
+args = { dies = 6, devices-per-die = 8, spec = "configs/specs/mrr_filter_example.json" }
+
+[[stages]]
+name = "chip_ingest"
+command = "ingest-ubc"
+description = "UBC SiP-variability chip 10, 371 rings (OFC 2014). Fabricated by IME A*STAR."
+registry = "experiments/ubc_registry"
+inputs = [{ path = "datasets/raw/ubc_sip_variability/A1-waferS3-1-chip10_1st_run_TE_in_2_out_1_3.zip", sha256 = "fea99e2229aeb8098e0c83c9f65bcdcc442732cb18fe3dcfb972cc73eea133da" }]
+
+[[stages]]
+name = "chip_analysis"
+command = "analyze"
+description = "Chip 10: characterise and calibrate every ring (12 dB usable band, dispersion), hold out 2 mm spatial tiles."
+registry = "experiments/ubc_registry"
+args = { dataset = "ubc-sip-variability/A1-waferS3-1-chip10_1st_run_TE_in_2_out_1_3", tile-mm = 2, dispersion = true, usable-band-db = 12, spec = "configs/specs/mrr_filter_example.json" }
+
+[[stages]]
+name = "chip_variability"
+command = "variability"
+description = "Chip 10: consistent mode assignment and a spatial Gaussian-process model of the resonance wavelength on held-out 2 mm tiles."
+registry = "experiments/ubc_registry"
+args = { dataset = "ubc-sip-variability/A1-waferS3-1-chip10_1st_run_TE_in_2_out_1_3", usable-band-db = 12 }
+
+[[stages]]
+name = "wafer_ingest"
+command = "ingest-ubc"
+description = "IME wafer IME_A4_2015_02, 2074 racetracks on 34 dies (OE 2017), first measurement run. Fabricated by IME A*STAR."
+registry = "experiments/ubc_registry"
+inputs = [{ path = "datasets/raw/ubc_sip_variability/IME_A4_2015_02.zip", sha256 = "6a62e12e804f13de28a0c2f504242f2376b91cb838bf1855d8ae2768f3c0de47" }]
+
+[[stages]]
+name = "wafer_ingest_repeat"
+command = "ingest-ubc"
+description = "The same wafer's re-measurement of dies 2, 3, 5 and 6, for repeatability."
+registry = "experiments/ubc_registry"
+inputs = [{ path = "datasets/raw/ubc_sip_variability/IME_A4_2015_02.zip", sha256 = "6a62e12e804f13de28a0c2f504242f2376b91cb838bf1855d8ae2768f3c0de47" }]
+args = { second-run = true }
+
+[[stages]]
+name = "wafer_analysis"
+command = "analyze"
+description = "Wafer: characterise and calibrate every racetrack; whole dies held out."
+registry = "experiments/ubc_registry"
+args = { dataset = "ubc-sip-variability/IME_A4_2015_02/run1", dispersion = true, usable-band-db = 12, spec = "configs/specs/ubc_racetrack_check.json" }
+
+[[stages]]
+name = "wafer_variability"
+command = "variability"
+description = "Wafer: Δw/Δh, between- and within-die variance, spatial model on held-out tiles, Monte Carlo yield on held-out dies, repeatability between the two runs."
+registry = "experiments/ubc_registry"
+args = { dataset = "ubc-sip-variability/IME_A4_2015_02/run1", repeat-dataset = "ubc-sip-variability/IME_A4_2015_02/run2", usable-band-db = 12, spec = "configs/specs/ubc_racetrack_check.json" }
+
+[[stages]]
+name = "layout"
+command = "layout-ring"
+description = "CORNERSTONE Si220 ring (R = 10 µm, gap 0.27 µm) from cspdk 2.1.0, with its model prediction. Needs the layout extra."
+args = { radius-um = 10, gap-um = 0.27 }
+
+[[stages]]
+name = "design"
+command = "design-ring"
+description = "Radius and gap that maximise the yield of the CORNERSTONE notch spec under an assumed fabrication variation (not CORNERSTONE statistics)."
+args = { spec = "configs/specs/cornerstone_ring_design.json", min-radius-um = 10 }
+
+[[targets]]
+criterion = "Characterisation success, chip 10 (≥ 95 %)"
+quantity = "chip_analysis.success_rate"
+minimum = 0.95
+
+[[targets]]
+criterion = "Characterisation success, wafer (≥ 95 %)"
+quantity = "wafer_analysis.success_rate"
+minimum = 0.95
+
+[[targets]]
+criterion = "Held-out error reduction, n_g, wafer dies"
+quantity = "wafer_analysis.holdout.n_group.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, loss, wafer dies"
+quantity = "wafer_analysis.holdout.loss_db_per_cm.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, loaded Q, wafer dies"
+quantity = "wafer_analysis.holdout.loaded_q.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, self-coupling, wafer dies"
+quantity = "wafer_analysis.holdout.self_coupling.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, n_g, chip 10 tiles"
+quantity = "chip_analysis.holdout.n_group.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, loss, chip 10 tiles"
+quantity = "chip_analysis.holdout.loss_db_per_cm.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, loaded Q, chip 10 tiles"
+quantity = "chip_analysis.holdout.loaded_q.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, n_g, synthetic dies"
+quantity = "synthetic_demo.holdout.n_group.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Parameter 95 % confidence intervals reported, wafer"
+quantity = "wafer_analysis.ci95_finite_fraction"
+minimum = 0.95
+
+[[targets]]
+criterion = "Spatial-model 95 % intervals calibrated (coverage)"
+quantity = "wafer_variability.spatial.lambda_res_nm.gp_coverage_95"
+minimum = 0.9
+maximum = 0.99
+
+[[targets]]
+criterion = "PDK-based GDSII passes its checks"
+quantity = "layout.drc_violations"
+maximum = 0
+
+[[targets]]
+criterion = "Proposed design passes its checks"
+quantity = "design.drc_violations"
+maximum = 0
