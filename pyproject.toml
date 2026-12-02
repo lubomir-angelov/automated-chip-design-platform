@@ -19,6 +19,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff==0.17.6", "mypy==2.4.1", "pandas-stubs", "scipy-stubs"]
+# CORNERSTONE open PDK and GDS layout (step 9). Optional: it pulls in about
+# 200 packages (gdsfactory, KLayout, JAX/SAX, tidy3d) and caps numpy and
+# pydantic below the core pins. Locked in requirements-layout.txt.
+layout = ["cspdk==2.1.0", "gdsfactory==9.51.0"]
 
 [project.scripts]
 photonic-eng = "photonic_engineering.cli:main"
@@ -45,6 +49,12 @@ strict = true
 warn_unused_configs = true
 files = ["src/photonic_engineering", "tests"]
 plugins = ["pydantic.mypy"]
+
+# The layout extra: cspdk and sax ship no type information, and none of these
+# is installed in the core environment (requirements.txt).
+[[tool.mypy.overrides]]
+module = ["cspdk.*", "sax.*", "gdsfactory.*", "klayout.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

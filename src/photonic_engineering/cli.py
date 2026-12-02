@@ -6,6 +6,7 @@ import json
 import logging
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -24,6 +25,9 @@ from photonic_engineering.experimental_registry.registry import (
 )
 from photonic_engineering.simulation.compact_models.ring_resonator import (
     RingParameters,
+    extinction_ratio_db,
+    free_spectral_range_nm,
+    loaded_q,
 )
 from photonic_engineering.simulation.synthetic_measurement import (
     sample_fabricated_ring,
@@ -33,6 +37,9 @@ from photonic_engineering.verification.specification import (
     DeviceSpec,
     compliance_frame,
 )
+
+if TYPE_CHECKING:  # the layout extra is optional at run time
+    from photonic_engineering.design.planar_pic.ring import RingLayout
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +105,24 @@ def register_demo_dataset(
     return dataset
 
 
-def ingest_ubc(registry: MeasurementRegistry, archive: Path) -> str:
-    """Registers every spectrum of one UBC chip archive; returns the dataset."""
+def ingest_ubc(
+    registry: MeasurementRegistry, archive: Path, second_run: bool = False
+) -> str:
+    """Registers every spectrum of a UBC archive; returns the dataset.
+
+    Chip archives (OFC 2014) and the ``IME_A4_2015_02`` wafer archive
+    (OE 2017) are told apart by name; ``second_run`` selects the wafer's
+    re-measurement run.
+    """
+    if archive.stem == ubc_sip_variability.WAFER:
+        rows = ubc_sip_variability.read_wafer_archive(archive, second_run)
+    elif second_run:
+        raise ValueError(f"{archive.name} has no second measurement run.")
+    else:
+        rows = ubc_sip_variability.read_chip_archive(archive)
     dataset = ""
     count = 0
-    for spectrum, metadata in ubc_sip_variability.read_chip_archive(archive):
+    for spectrum, metadata in rows:
         registry.register(spectrum, metadata)
         dataset = metadata.dataset
         count += 1
@@ -119,6 +139,8 @@ def analyze(
     test_fraction: float,
     seed: int,
     fit_dispersion: bool = False,
+    workers: int = 1,
+    usable_band_db: float | None = None,
 ) -> None:
     """Characterises a dataset, evaluates held-out groups, checks a spec.
 
@@ -126,7 +148,9 @@ def analyze(
     ``compliance.parquet`` to ``output``, and prints a summary.
     """
     output.mkdir(parents=True, exist_ok=True)
-    analyses = pipeline.analyze_dataset(registry, dataset, fit_dispersion)
+    analyses = pipeline.analyze_dataset(
+        registry, dataset, fit_dispersion, workers, usable_band_db
+    )
     summary = pipeline.summary_frame(analyses)
     summary.to_parquet(output / "devices.parquet", index=False)
     succeeded = int(summary["succeeded"].sum())
@@ -171,6 +195,282 @@ def analyze(
     print(f"\nResults written to {output}/")
 
 
+def layout_ring(
+    radius_um: float,
+    gap_um: float,
+    coupling_length_um: float,
+    straight_length_um: float,
+    output: Path,
+) -> "RingLayout":
+    """Writes a CORNERSTONE ring GDS and manifest with its model prediction.
+
+    Needs the ``layout`` extra, imported here so other commands work without
+    it.
+
+    Returns:
+        The written layout and its DRC-style violations.
+    """
+    from photonic_engineering.design.planar_pic.ring import (
+        RingDesign,
+        write_ring_layout,
+    )
+    from photonic_engineering.simulation.compact_models import (
+        cornerstone_ring,
+    )
+
+    design = RingDesign(
+        radius_um, gap_um, coupling_length_um, straight_length_um
+    )
+    params = cornerstone_ring.nominal_ring_parameters(design)
+    fsr_nm = free_spectral_range_nm(
+        params.center_wavelength_nm, params.n_group, params.length_um
+    )
+    a, t = params.round_trip_amplitude, params.self_coupling
+    model = {
+        "source": cornerstone_ring.MODEL_SOURCE,
+        "ring_parameters": dataclasses.asdict(params),
+        "fsr_nm": fsr_nm,
+        "loaded_q": loaded_q(params.center_wavelength_nm, fsr_nm, a, t),
+        "extinction_ratio_db": extinction_ratio_db(a, t),
+    }
+    layout = write_ring_layout(design, output, model)
+    print(f"Wrote {layout.gds_path} and {layout.manifest_path.name}")
+    print(f"  sha256 {layout.gds_sha256}")
+    print(
+        f"  model at {params.center_wavelength_nm:g} nm: FSR {fsr_nm:.3f} nm, "
+        f"Q {model['loaded_q']:.4g}, ER {model['extinction_ratio_db']:.2f} dB, "
+        f"t {t:.4f}"
+    )
+    for violation in layout.violations:
+        print(
+            f"  DRC {violation.rule} on {violation.layer} at "
+            f"{violation.bbox_um} µm"
+        )
+    print(f"  DRC-style checks: {len(layout.violations)} violation(s)")
+    return layout
+
+
+def design_ring(
+    spec_path: Path,
+    output: Path,
+    gap_sigma_um: float | None,
+    loss_db_per_cm: float | None,
+    radius_bounds_um: tuple[float, float],
+    seed: int,
+    n_samples: int,
+    n_verification_samples: int,
+    max_iterations: int,
+) -> int:
+    """Optimises a ring for a spec, then writes and checks its layout.
+
+    Writes ``proposal.json`` and the layout of the proposed design to
+    ``output``.
+
+    Args:
+        spec_path: JSON ``DeviceSpec``.
+        output: Directory for the proposal and layout.
+        gap_sigma_um: Assumed gap std. dev.; ``None`` keeps the default.
+        loss_db_per_cm: Mean loss; ``None`` uses the PDK model.
+        radius_bounds_um: Search range of the radius.
+        seed: Optimiser seed; verification uses ``seed + 1``.
+        n_samples: Devices per objective evaluation.
+        n_verification_samples: Devices for the reported yield.
+        max_iterations: Differential-evolution generations.
+
+    Returns:
+        The number of DRC-style violations of the proposed layout.
+    """
+    from photonic_engineering.optimization import inverse_design
+
+    spec = DeviceSpec.model_validate_json(spec_path.read_text())
+    variation = inverse_design.ProcessVariation(loss_db_per_cm=loss_db_per_cm)
+    if gap_sigma_um is not None:
+        variation = dataclasses.replace(variation, gap_sigma_um=gap_sigma_um)
+    bounds = dataclasses.replace(
+        inverse_design.default_bounds(), radius_um=radius_bounds_um
+    )
+    proposal = inverse_design.optimize_ring(
+        spec,
+        variation=variation,
+        bounds=bounds,
+        seed=seed,
+        n_samples=n_samples,
+        n_verification_samples=n_verification_samples,
+        max_iterations=max_iterations,
+    )
+    d = proposal.design
+    print(
+        f"Spec {spec.name!r}: R = {d.radius_um:g} µm, gap = {d.gap_um:g} µm; "
+        f"yield {proposal.yield_fraction:.1%} ± "
+        f"{proposal.yield_std_error:.1%} on {n_verification_samples} "
+        f"independent samples ({proposal.stopping_reason})"
+    )
+    if proposal.parameters_at_bounds:
+        print(
+            f"  WARNING: {proposal.parameters_at_bounds} on a search bound; "
+            "the model, not the device, limits the optimum there."
+        )
+    layout = layout_ring(
+        d.radius_um,
+        d.gap_um,
+        d.coupling_length_um,
+        d.straight_length_um,
+        output,
+    )
+    record = proposal.to_dict() | {
+        "layout": {
+            "cell": layout.cell_name,
+            "gds": layout.gds_path.name,
+            "sha256": layout.gds_sha256,
+            "drc_violations": [
+                dataclasses.asdict(v) for v in layout.violations
+            ],
+        }
+    }
+    (output / "proposal.json").write_text(json.dumps(record, indent=2) + "\n")
+    return len(layout.violations)
+
+
+def variability(
+    registry: MeasurementRegistry,
+    dataset: str,
+    output: Path,
+    tile_mm: float,
+    test_fraction: float,
+    seed: int,
+    usable_band_db: float | None,
+    workers: int,
+    spec_path: Path | None,
+    repeat_dataset: str | None,
+) -> None:
+    """Cross-device variability of a ring dataset (plan step 8).
+
+    Writes ``modes.parquet`` (one row per device: assigned resonance,
+    Δw, Δh) and ``variability.json`` (variance components, semivariogram,
+    held-out spatial prediction, optional yield check and repeatability).
+    """
+    from photonic_engineering.optimization import variability as var
+
+    output.mkdir(parents=True, exist_ok=True)
+    analyses = pipeline.analyze_dataset(
+        registry, dataset, True, workers, usable_band_db
+    )
+    nominal = analyses[0].record.nominal_design
+    reference = var.reference_for(nominal)
+    frame, centre = var.mode_frame(analyses, reference)
+    frame.to_parquet(output / "modes.parquet", index=False)
+    core = frame[frame["in_core_region"]]
+    columns = ["lambda_res_nm", "n_group", "delta_width_nm", "delta_height_nm"]
+    report: dict[str, object] = {
+        "dataset": dataset,
+        "usable_band_db": usable_band_db,
+        "reference": dataclasses.asdict(reference),
+        "mode_cluster_centre_nm": centre,
+        "devices": {
+            "analysed": len(analyses),
+            "assigned": len(frame),
+            "core_region": len(core),
+            "in_validity_range": int(frame["in_validity_range"].sum()),
+        },
+        "geometry_core_region_nm": {
+            name: {
+                "mean": float(core[name].mean()),
+                "std": float(core[name].std()),
+            }
+            for name in ("delta_width_nm", "delta_height_nm")
+        },
+        "variance_components": {
+            name: var.variance_components(frame, name) for name in columns
+        },
+        "semivariogram_lambda_res_nm2": var.semivariogram(
+            frame,
+            "lambda_res_nm",
+            [0, 100, 250, 500, 1000, 2000, 4000, 8000, 20000],
+        ),
+        "spatial_holdout": {
+            name: dataclasses.asdict(
+                var.spatial_holdout(frame, name, tile_mm, test_fraction, seed)
+            )
+            for name in ("lambda_res_nm", "n_group")
+        }
+        | {"tile_mm": tile_mm, "test_fraction": test_fraction, "seed": seed},
+    }
+    if spec_path is not None and frame["die"].nunique() >= 2:
+        spec = DeviceSpec.model_validate_json(spec_path.read_text())
+        report["yield_check"] = dataclasses.asdict(
+            var.monte_carlo_yield(
+                frame, analyses[0].nominal, spec, test_fraction, seed
+            )
+        )
+    if repeat_dataset is not None:
+        repeat = pipeline.analyze_dataset(
+            registry, repeat_dataset, True, workers, usable_band_db
+        )
+        report["repeatability"] = var.repeatability(analyses, repeat) | {
+            "dataset": repeat_dataset
+        }
+    (output / "variability.json").write_text(
+        json.dumps(report, indent=2, default=float) + "\n"
+    )
+    _print_variability(report)
+    print(f"\nResults written to {output}/")
+
+
+def _print_variability(report: dict[str, object]) -> None:
+    devices = report["devices"]
+    geometry = report["geometry_core_region_nm"]
+    assert isinstance(devices, dict) and isinstance(geometry, dict)
+    print(
+        f"{report['dataset']}: {devices['assigned']}/{devices['analysed']} "
+        f"devices assigned to the mode at "
+        f"{report['mode_cluster_centre_nm']:.3f} nm "
+        f"({devices['core_region']} in the core region, "
+        f"{devices['in_validity_range']} inside the linear model's range)."
+    )
+    for name, stats in geometry.items():
+        print(f"  {name:<18} {stats['mean']:8.3f} ± {stats['std']:.3f}")
+    components = report["variance_components"]
+    assert isinstance(components, dict)
+    print(
+        f"\n{'quantity':<18}{'total σ':>10}{'between-die':>13}{'within-die':>12}"
+    )
+    for name, c in components.items():
+        print(
+            f"{name:<18}{c['total_sigma']:>10.4g}{c['between_sigma']:>13.4g}"
+            f"{c['within_sigma']:>12.4g}"
+        )
+    holdout = report["spatial_holdout"]
+    assert isinstance(holdout, dict)
+    print(f"\nHeld-out tiles ({holdout['tile_mm']} mm), mean absolute error:")
+    print(
+        f"{'quantity':<16}{'global':>10}{'die mean':>10}{'GP':>10}{'GP 95% cov.':>13}{'ℓ (mm)':>9}"
+    )
+    for name in ("lambda_res_nm", "n_group"):
+        h = holdout[name]
+        print(
+            f"{name:<16}{h['global_mean_error']:>10.4g}{h['die_mean_error']:>10.4g}"
+            f"{h['gp_error']:>10.4g}{h['gp_coverage_95']:>13.3f}"
+            f"{h['kernel']['length_um'] / 1e3:>9.2f}"
+        )
+    if "yield_check" in report:
+        y = report["yield_check"]
+        assert isinstance(y, dict)
+        print(
+            f"\nYield of {y['spec']!r} on {y['n_test_dies']} held-out dies: "
+            f"predicted {y['predicted_yield']:.1%} (training dies observed "
+            f"{y['train_observed_yield']:.1%}), held-out observed "
+            f"{y['observed_yield']:.1%} ± {y['observed_std_error']:.1%} "
+            "(die-clustered)"
+        )
+    if "repeatability" in report:
+        r = report["repeatability"]
+        assert isinstance(r, dict)
+        print(
+            f"\nRepeatability ({r['n_devices']} devices, {r['dataset']}): "
+            + ", ".join(f"σ {k} {v:.3g}" for k, v in r["sigma"].items())
+        )
+
+
 def _print_medians(summary: pd.DataFrame) -> None:
     columns = [
         "loaded_q",
@@ -213,6 +513,18 @@ def main(argv: list[str] | None = None) -> None:
             "(recommended for broadband sweeps).",
         )
         command.add_argument("--seed", type=int, default=0)
+        command.add_argument(
+            "--workers",
+            type=int,
+            default=1,
+            help="Processes for per-device analysis (results are identical).",
+        )
+        command.add_argument(
+            "--usable-band-db",
+            type=float,
+            help="Analyse only the band where the coupler envelope is within "
+            "this many dB of its peak (12 for the UBC sweeps); default: all.",
+        )
 
     demo = commands.add_parser("demo", help="Synthetic multi-die analysis.")
     demo.add_argument("--registry", type=Path, required=True)
@@ -225,20 +537,128 @@ def main(argv: list[str] | None = None) -> None:
     )
     ingest.add_argument("archive", type=Path)
     ingest.add_argument("--registry", type=Path, required=True)
+    ingest.add_argument(
+        "--second-run",
+        action="store_true",
+        help="IME_A4_2015_02 only: the re-measurement of dies 2, 3, 5, 6.",
+    )
 
     run = commands.add_parser("analyze", help="Analyse a registered dataset.")
     run.add_argument("--registry", type=Path, required=True)
     run.add_argument("--dataset", required=True)
     add_analysis_options(run)
 
+    ring = commands.add_parser(
+        "layout-ring",
+        help="Write a CORNERSTONE Si220 ring GDS (needs the layout extra).",
+    )
+    ring.add_argument("--radius-um", type=float, required=True)
+    ring.add_argument("--gap-um", type=float, required=True)
+    ring.add_argument("--coupling-length-um", type=float, default=4.0)
+    ring.add_argument("--straight-length-um", type=float, default=0.6)
+    ring.add_argument("--output", type=Path, required=True)
+
+    optimize = commands.add_parser(
+        "design-ring",
+        help="Choose ring radius and gap for maximum yield of a spec, then "
+        "write its CORNERSTONE layout (needs the layout extra).",
+    )
+    optimize.add_argument("--spec", type=Path, required=True)
+    optimize.add_argument("--output", type=Path, required=True)
+    optimize.add_argument("--min-radius-um", type=float, default=5.0)
+    optimize.add_argument("--max-radius-um", type=float, default=30.0)
+    optimize.add_argument(
+        "--gap-sigma-nm",
+        type=float,
+        help="Assumed fabricated-gap std. dev. (default 10 nm).",
+    )
+    optimize.add_argument(
+        "--loss-db-per-cm",
+        type=float,
+        help="Mean propagation loss (default: the PDK model's).",
+    )
+    optimize.add_argument("--samples", type=int, default=200)
+    optimize.add_argument("--verification-samples", type=int, default=2000)
+    optimize.add_argument("--max-iterations", type=int, default=60)
+    optimize.add_argument("--seed", type=int, default=0)
+
+    variation = commands.add_parser(
+        "variability",
+        help="Mode assignment, Δw/Δh, variance components, spatial model "
+        "and yield check for a UBC racetrack dataset.",
+    )
+    variation.add_argument("--registry", type=Path, required=True)
+    variation.add_argument("--dataset", required=True)
+    variation.add_argument("--output", type=Path, required=True)
+    variation.add_argument("--tile-mm", type=float, default=2.0)
+    variation.add_argument("--test-fraction", type=float, default=0.3)
+    variation.add_argument("--seed", type=int, default=0)
+    variation.add_argument("--usable-band-db", type=float, default=12.0)
+    variation.add_argument("--workers", type=int, default=1)
+    variation.add_argument("--spec", type=Path)
+    variation.add_argument(
+        "--repeat-dataset",
+        help="A re-measurement of the same devices, for repeatability.",
+    )
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",
     )
+    if args.command == "layout-ring":
+        try:
+            layout = layout_ring(
+                args.radius_um,
+                args.gap_um,
+                args.coupling_length_um,
+                args.straight_length_um,
+                args.output,
+            )
+        except ValueError as error:  # design outside PDK or model limits
+            parser.error(str(error))
+        if layout.violations:
+            raise SystemExit(1)
+        return
+    if args.command == "design-ring":
+        gap_sigma_nm = args.gap_sigma_nm
+        try:
+            violations = design_ring(
+                args.spec,
+                args.output,
+                None if gap_sigma_nm is None else gap_sigma_nm * 1e-3,
+                args.loss_db_per_cm,
+                (args.min_radius_um, args.max_radius_um),
+                args.seed,
+                args.samples,
+                args.verification_samples,
+                args.max_iterations,
+            )
+        except ValueError as error:  # spec or bounds the model cannot serve
+            parser.error(str(error))
+        if violations:
+            raise SystemExit(1)
+        return
     registry = MeasurementRegistry(args.registry)
+    if args.command == "variability":
+        try:
+            variability(
+                registry,
+                args.dataset,
+                args.output,
+                args.tile_mm,
+                args.test_fraction,
+                args.seed,
+                args.usable_band_db,
+                args.workers,
+                args.spec,
+                args.repeat_dataset,
+            )
+        except ValueError as error:  # unknown design or unsplittable data
+            parser.error(str(error))
+        return
     if args.command == "ingest-ubc":
-        ingest_ubc(registry, args.archive)
+        ingest_ubc(registry, args.archive, args.second_run)
         return
     if args.command == "demo":
         dataset = register_demo_dataset(
@@ -255,6 +675,8 @@ def main(argv: list[str] | None = None) -> None:
         args.test_fraction,
         args.seed,
         args.dispersion,
+        args.workers,
+        args.usable_band_db,
     )
 
 

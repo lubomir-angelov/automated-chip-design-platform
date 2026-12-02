@@ -4,8 +4,14 @@ Composes the characterization and calibration stages for registered
 measurements and flattens the results into one table row per device.
 """
 
+import contextlib
+import functools
 import logging
-from dataclasses import dataclass
+import multiprocessing
+import os
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -18,6 +24,7 @@ from photonic_engineering.characterization.parameter_extraction import (
 from photonic_engineering.characterization.preprocessing import (
     NormalizedSpectrum,
     normalize_envelope,
+    usable_band,
 )
 from photonic_engineering.experimental_registry.models import (
     MeasurementRecord,
@@ -46,11 +53,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class DeviceAnalysis:
-    """Analysis of one measurement; ``error`` is set when a stage failed."""
+    """Analysis of one measurement; ``error`` is set when a stage failed.
+
+    ``spectrum`` is None when normalisation itself failed (e.g. a dark
+    device with no usable band).
+    """
 
     record: MeasurementRecord
     nominal: RingParameters
-    spectrum: NormalizedSpectrum
+    spectrum: NormalizedSpectrum | None
     resonances: list[ResonanceFit]
     calibration: CalibrationResult | None
     error: str | None = None
@@ -69,16 +80,30 @@ def analyze_measurement(
     registry: MeasurementRegistry,
     record: MeasurementRecord,
     fit_dispersion: bool = False,
+    usable_band_db: float | None = None,
 ) -> DeviceAnalysis:
     """Runs normalisation, extraction and calibration for one measurement.
 
     The nominal model comes from ``record.nominal_design``. Extraction and
     calibration failures are returned in ``DeviceAnalysis.error`` so one bad
     spectrum does not stop a batch. ``fit_dispersion`` is passed to
-    ``calibrate_ring``.
+    ``calibrate_ring``. With ``usable_band_db``, the spectrum is first
+    trimmed to the band where its envelope is within that many dB of the
+    peak (see ``preprocessing.usable_band``); the trimming is recorded in
+    the normalised spectrum's ``method``.
     """
     nominal = RingParameters.from_design(record.nominal_design)
-    spectrum = normalize_envelope(registry.load_spectrum(record.measurement_id))
+    raw = registry.load_spectrum(record.measurement_id)
+    trimming = None
+    try:
+        if usable_band_db is not None:
+            raw, trimming = usable_band(raw, usable_band_db)
+        spectrum = normalize_envelope(raw)
+    except ValueError as error:  # too few samples to normalise
+        logger.info("%s: %s", record.device.device, error)
+        return DeviceAnalysis(record, nominal, None, [], None, str(error))
+    if trimming is not None:
+        spectrum = replace(spectrum, method=f"{trimming}; {spectrum.method}")
     resonances: list[ResonanceFit] = []
     try:
         resonances = extract_resonances(spectrum)
@@ -176,8 +201,18 @@ def analyze_dataset(
     registry: MeasurementRegistry,
     dataset: str,
     fit_dispersion: bool = False,
+    workers: int = 1,
+    usable_band_db: float | None = None,
 ) -> list[DeviceAnalysis]:
     """Analyses every registered measurement of ``dataset``, ordered by device.
+
+    Args:
+        registry: Source of records and spectra.
+        dataset: Dataset name.
+        fit_dispersion: Passed to ``calibrate_ring``.
+        workers: Processes to spread devices over. Devices are analysed
+            independently, so the result does not depend on this.
+        usable_band_db: Passed to ``analyze_measurement``.
 
     Raises:
         KeyError: The registry holds no measurement for ``dataset``.
@@ -186,10 +221,22 @@ def analyze_dataset(
     if not records:
         raise KeyError(f"No measurements registered for dataset {dataset!r}.")
     records.sort(key=lambda r: (r.device.wafer, r.device.die, r.device.device))
-    analyses = [
-        analyze_measurement(registry, record, fit_dispersion)
-        for record in records
-    ]
+    analyze = functools.partial(
+        analyze_measurement,
+        registry,
+        fit_dispersion=fit_dispersion,
+        usable_band_db=usable_band_db,
+    )
+    if workers <= 1:
+        analyses = [analyze(record) for record in records]
+    else:
+        with (
+            _single_threaded_blas(),
+            ProcessPoolExecutor(
+                workers, mp_context=multiprocessing.get_context("spawn")
+            ) as pool,
+        ):
+            analyses = list(pool.map(analyze, records, chunksize=8))
     logger.info(
         "Analysed %d measurements of %s; success rate %.3f",
         len(analyses),
@@ -230,7 +277,7 @@ def evaluate_holdout(
         nominal=nominals.pop(),
         calibrated=calibrated,
         measured=[_fitted(a) for a in test],
-        spectra=[a.spectrum for a in test],
+        spectra=[_spectrum(a) for a in test],
     )
     test_groups = {g for g, t in zip(groups, is_test, strict=True) if t}
     return HoldoutReport(
@@ -240,6 +287,34 @@ def evaluate_holdout(
         n_train_groups=len(set(groups) - test_groups),
         n_test_groups=len(test_groups),
     )
+
+
+@contextlib.contextmanager
+def _single_threaded_blas() -> Iterator[None]:
+    """Makes spawned workers start with one BLAS/OpenMP thread each.
+
+    The fits use small matrices: on a 32-core machine, default threading
+    took 9.5 min of wall time and 30x that in CPU time for 2074 devices,
+    single-threaded about 4 min. Only processes spawned inside the block see
+    the setting; the parent's already-loaded BLAS is unaffected.
+    """
+    names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update(dict.fromkeys(names, "1"))
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def _spectrum(analysis: DeviceAnalysis) -> NormalizedSpectrum:
+    if analysis.spectrum is None:
+        raise ValueError(f"{analysis.record.device.device} has no spectrum.")
+    return analysis.spectrum
 
 
 def _fitted(analysis: DeviceAnalysis) -> RingParameters:

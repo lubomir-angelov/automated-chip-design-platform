@@ -57,3 +57,56 @@ def test_rejects_unexpected_archive_name(tmp_path: Path) -> None:
     archive = _archive(tmp_path, "unnamed")
     with pytest.raises(ValueError, match="chip<N>"):
         list(ubc_sip_variability.read_chip_archive(archive))
+
+
+def _wafer_mat(x_um: float, created: str) -> bytes:
+    buffer = io.BytesIO()
+    scipy.io.savemat(
+        buffer,
+        {
+            "scandata": {
+                "wavelength": np.linspace(1.48e-6, 1.58e-6, 5),
+                "power": np.full(5, -20.0),
+            },
+            "metadata": {"gds_x_coord": x_um, "gds_y_coord": 100.0},
+        },
+    )
+    raw = bytearray(buffer.getvalue())
+    header = f"MATLAB 5.0 MAT-file, Created on: {created}".encode()
+    raw[:116] = header.ljust(116)
+    return bytes(raw)
+
+
+def test_reads_wafer_runs_separately_and_keeps_the_latest_repeat(
+    tmp_path: Path,
+) -> None:
+    root = ubc_sip_variability.WAFER
+    name = "yield_TERing_R12um_g200nm_Lc4_5um"
+    path = tmp_path / f"{root}.zip"
+    with zipfile.ZipFile(path, "w") as bundle:
+        bundle.writestr(
+            f"{root}/die2/a/{name}_436.mat",
+            _wafer_mat(1.0, "Thu Oct 20 17:07:26 2016"),
+        )
+        bundle.writestr(  # same device later in the run: this one is kept
+            f"{root}/die2/b/{name}_436.mat",
+            _wafer_mat(2.0, "Thu Oct 20 17:13:05 2016"),
+        )
+        bundle.writestr(
+            f"{root}/second measurement run/die2/c/{name}_436.mat",
+            _wafer_mat(3.0, "Fri Nov  4 17:48:09 2016"),
+        )
+        bundle.writestr(f"__MACOSX/{root}/die2/a/._{name}_436.mat", b"fork")
+
+    [(spectrum, first)] = ubc_sip_variability.read_wafer_archive(path)
+    assert first.dataset == f"ubc-sip-variability/{root}/run1"
+    assert first.device.die == "die2" and first.device.device == "racetrack_436"
+    assert first.device.x_um == 2.0 and first.device.y_um == 100.0
+    assert first.measured_at == datetime(2016, 10, 20, 17, 13, 5)
+    assert first.process.foundry == "IME A*STAR"
+    np.testing.assert_allclose(spectrum.wavelength_nm[[0, -1]], [1480, 1580])
+
+    [(_, second)] = ubc_sip_variability.read_wafer_archive(
+        path, second_run=True
+    )
+    assert second.dataset.endswith("/run2") and second.device.x_um == 3.0

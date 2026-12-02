@@ -1,11 +1,15 @@
 PYTHON ?= .venv/bin/python
 
 .DEFAULT_GOAL := check
-.PHONY: install lint format typecheck test check demo ubc-data ubc-analysis
+.PHONY: install install-layout lint format typecheck test check demo ubc-data ubc-wafer-data ubc-analysis ubc-wafer-analysis layout-demo design-demo
 
 install:  ## Create .venv with pinned dependencies and the package
 	uv venv --allow-existing .venv
 	uv pip install --python $(PYTHON) -r requirements.txt -e .
+
+install-layout:  ## Same, plus the CORNERSTONE PDK / GDS stack (~200 packages)
+	uv venv --allow-existing .venv
+	uv pip install --python $(PYTHON) -r requirements-layout.txt -e .
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -41,8 +45,52 @@ $(UBC_DIR)/$(UBC_CHIP).zip:
 	echo "$(UBC_SHA256)  $@.part" | sha256sum --check --quiet
 	mv $@.part $@
 
-ubc-analysis: ubc-data  ## Ingest the chip and analyse it with 2 mm spatial hold-out tiles
+# OE 2017 wafer: 2074 racetracks on 34 dies (MIT licence, 489 MB, Git LFS).
+UBC_WAFER := IME_A4_2015_02
+UBC_WAFER_SHA256 := 6a62e12e804f13de28a0c2f504242f2376b91cb838bf1855d8ae2768f3c0de47
+
+ubc-wafer-data: $(UBC_DIR)/$(UBC_WAFER).zip  ## Download and verify the wafer archive
+
+$(UBC_DIR)/$(UBC_WAFER).zip:
+	mkdir -p $(UBC_DIR)
+	curl --fail --location --silent --show-error --output $@.part "$(UBC_URL)/$(UBC_WAFER).zip"
+	echo "$(UBC_WAFER_SHA256)  $@.part" | sha256sum --check --quiet
+	mv $@.part $@
+
+# Processes for per-device analysis; results do not depend on it.
+WORKERS ?= 8
+# Sweeps reach the noise floor at their edges: analyse only the band where
+# the coupler envelope is within 12 dB of its peak (10-15 dB is a plateau).
+UBC_BAND := --usable-band-db 12 --workers $(WORKERS)
+UBC_WAFER_DS := ubc-sip-variability/$(UBC_WAFER)
+
+ubc-analysis: ubc-data  ## Ingest the chip; analyse it and its variability on 2 mm tiles
 	$(PYTHON) -m photonic_engineering.cli ingest-ubc $(UBC_DIR)/$(UBC_CHIP).zip --registry experiments/ubc_registry
 	$(PYTHON) -m photonic_engineering.cli analyze --registry experiments/ubc_registry \
 		--dataset ubc-sip-variability/$(UBC_CHIP) --output experiments/ubc_analysis \
-		--tile-mm 2 --dispersion --spec configs/specs/mrr_filter_example.json
+		--tile-mm 2 --dispersion --spec configs/specs/mrr_filter_example.json $(UBC_BAND)
+	$(PYTHON) -m photonic_engineering.cli variability --registry experiments/ubc_registry \
+		--dataset ubc-sip-variability/$(UBC_CHIP) --output experiments/ubc_variability $(UBC_BAND)
+
+ubc-wafer-analysis: ubc-wafer-data  ## Ingest both wafer runs; held-out dies, variability, yield
+	$(PYTHON) -m photonic_engineering.cli ingest-ubc $(UBC_DIR)/$(UBC_WAFER).zip --registry experiments/ubc_registry
+	$(PYTHON) -m photonic_engineering.cli ingest-ubc $(UBC_DIR)/$(UBC_WAFER).zip --second-run \
+		--registry experiments/ubc_registry
+	$(PYTHON) -m photonic_engineering.cli analyze --registry experiments/ubc_registry \
+		--dataset $(UBC_WAFER_DS)/run1 --output experiments/ubc_wafer_analysis \
+		--dispersion --spec configs/specs/ubc_racetrack_check.json $(UBC_BAND)
+	$(PYTHON) -m photonic_engineering.cli variability --registry experiments/ubc_registry \
+		--dataset $(UBC_WAFER_DS)/run1 --repeat-dataset $(UBC_WAFER_DS)/run2 \
+		--spec configs/specs/ubc_racetrack_check.json \
+		--output experiments/ubc_wafer_variability $(UBC_BAND)
+
+layout-demo:  ## CORNERSTONE Si220 ring GDS + manifest (needs install-layout)
+	$(PYTHON) -m photonic_engineering.cli layout-ring --radius-um 10 --gap-um 0.27 \
+		--output experiments/layout
+
+# The 10 um floor is cspdk's default strip radius: the model has no bend
+# radiation loss, so it would otherwise favour the 5 um PDK minimum.
+design-demo:  ## Max-yield ring for a spec, with its layout (needs install-layout)
+	$(PYTHON) -m photonic_engineering.cli design-ring \
+		--spec configs/specs/cornerstone_ring_design.json --min-radius-um 10 \
+		--output experiments/design

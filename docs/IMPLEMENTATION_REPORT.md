@@ -7,11 +7,16 @@ this report records the outcome of each branch.
 | Branch | Plan steps | Status |
 | --- | --- | --- |
 | `feature/init` (merged in PR #1) | 0–5 | ✅ |
-| `feature/next_steps` | 6–7 | ✅ |
-| next | 8–13 | ⬜ (see the plan) |
+| `feature/next_steps` (merged in PR #2) | 6–7 | ✅ |
+| `feature/gds_pdk_design_integration` | 9–10 | ✅ |
+| `feature/variability` | 8 | ✅ |
+| next | 11–13 | ⬜ (see the plan) |
 
 All figures below come from runs on 2 Dec 2026, with Python 3.13 and the
-versions pinned in `requirements.txt`.
+versions pinned in `requirements.txt`. Steps 9–10 need the optional
+`layout` extra. Steps 8–10 were run with `requirements-layout.txt`, which
+pins numpy 2.4.6 and pydantic 2.13.5. On those versions, `make demo` reproduces
+the step 6 figures.
 
 ---
 
@@ -211,7 +216,252 @@ Held-out evaluation used 22 tiles (221 devices) for training and 10 tiles
 
 ---
 
+## Branch `feature/gds_pdk_design_integration`: steps 9–10
+
+### Step 9: PDK and ring layout
+
+### 1. Summary
+A CORNERSTONE Si220 ring layout, linked to the compact model:
+
+- `RingDesign` (radius, gap, coupler and straight length, µm) is validated
+  against limits read from `cspdk.si220` and drawn as a deterministic cell.
+- GDS export with a JSON manifest: design, PDK name and version, ports, GDS
+  SHA-256, check results and model prediction.
+- KLayout checks: WG space ≥ 0.2 µm (the PDK's stated minimum) and declared
+  layers. cspdk has no DRC deck, so this is not a foundry sign-off.
+- `RingDesign → RingParameters` through cspdk's SAX models, checked against
+  the SAX circuit solve of the cell's own netlist.
+
+Step 8 (cross-die variability) was not started on this branch.
+
+### 2. Files Changed
+- **New:** `manufacturing/foundry_pdk/cornerstone.py`,
+  `manufacturing/foundry_pdk/drc.py`, `design/planar_pic/ring.py`,
+  `simulation/compact_models/cornerstone_ring.py`, `tests/test_layout.py`
+  (12 tests), `requirements-layout.txt`.
+- **Modified:** `pyproject.toml` (`layout` extra, mypy overrides for the
+  untyped/absent layout packages), `cli.py` (`layout-ring`), `Makefile`
+  (`install-layout`, `layout-demo`), `README.md`, the plan.
+
+### 3. Behavior Changes
+- New command `photonic-eng layout-ring`; it exits 1 on a check violation
+  and reports design-rule errors as usage errors. Other commands are
+  unchanged and do not import the layout stack.
+- The layout environment pins numpy 2.4.6 and pydantic 2.13.5 (kfactory
+  needs pydantic < 2.14; tidy3d caps numpy). The core environment
+  (`requirements.txt`) is unchanged.
+
+### 4. Verification
+- Layout environment: `make check`: Ruff clean, mypy (strict) clean on 40
+  files, 48 tests pass.
+- Core environment (`requirements.txt` only): mypy clean; 36 pass and
+  `test_layout.py` skips ("needs the layout extra").
+- `make demo` under the layout pins: the same held-out reductions as before
+  (n_g 51 %, loss 78 %, self-coupling 61 %, Q 78 %).
+- `make layout-demo` (R = 10 µm, gap 0.27 µm): 0 violations, SHA-256
+  `a04a6bca…0637` reproduced in a separate process and directory. Model at
+  1550 nm: FSR 7.76 nm, Q 22.0k, ER 1.67 dB, t = 0.974.
+- Analytic model vs. SAX circuit, 1540–1560 nm at 1 pm: |ΔT| < 10⁻³ with
+  the netlist's bend lengths (gdsfactory rounds them to 1 nm); with the exact
+  length, resonances shift by about 1 pm. Spot checks: R = 10 µm, gap 0.2
+  µm: 9·10⁻⁴; R = 30 µm, gap 0.35 µm, 8 µm coupler (Q 56k): 5.6·10⁻⁴.
+
+### 5. Skipped Checks
+- Foundry DRC/LVS: no deck in the open PDK.
+- `make ubc-analysis` under the layout pins: full-dataset processing needs
+  approval; the synthetic demo was rerun instead.
+- The Docker image build: Docker isn't installed. The image stays core-only.
+
+### 6. Assumptions and Risks
+- Coupling comes from cspdk's coupled-mode tables, which cspdk says are not
+  foundry-validated. Model values are design priors, not CORNERSTONE data.
+- Width is fixed by the PDK cross-section (0.45 µm); the coupling table
+  covers no other width.
+- The default design is strongly over-coupled (ER 1.7 dB). Step 10 should
+  choose the gap.
+
+### Step 10: yield-maximising design
+
+#### 1. Summary
+`optimization/inverse_design.py` chooses ring radius and gap to maximise
+the yield of a `DeviceSpec`. It uses the step 9 PDK model, plus fabrication
+variation that is an **assumption**, because no CORNERSTONE data exists:
+σ_gap 10 nm through the coupling table, σ_loss 0.5 dB/cm, σ_ng 0.01.
+
+The optimiser is seeded differential evolution on a smoothed yield. The
+yield it reports comes from 2000 independent samples. Each proposal is
+snapped to the grid, validated, laid out and checked, then recorded in
+`proposal.json`.
+
+#### 2. Files Changed
+- **New:**
+  - `optimization/inverse_design.py`
+  - `configs/specs/cornerstone_ring_design.json`
+  - `tests/test_inverse_design.py` (6 tests)
+- **Modified:**
+  - `cornerstone_ring.py`: `self_coupling` takes an array of gaps;
+    `waveguide_properties` is cached; new `model_domain_um`.
+  - `cli.py`: new `design-ring` command. `layout_ring` now returns the
+    `RingLayout`.
+  - `Makefile`: new `design-demo` target.
+  - `README.md` and the plan.
+
+#### 3. Behavior Changes
+- New command `photonic-eng design-ring`. It exits 1 if the proposed layout
+  has a check violation, and reports an unsupported spec quantity as a
+  usage error.
+- `layout-ring` output is unchanged.
+
+#### 4. Verification
+- **Layout environment, `make check`:** Ruff clean, mypy (strict) clean on
+  42 files, all 54 tests pass.
+- **Core environment:** mypy clean; 36 tests pass and 2 modules skip
+  ("needs the layout extra").
+- **`make design-demo`** (spec Q ≥ 15k, ER ≥ 10 dB, FSR ≥ 6 nm; radius
+  10–30 µm):
+  - Proposal: R = 10.655 µm, gap 0.407 µm.
+  - Yield 99.2 ± 0.2 %.
+  - Converged in 21 generations (440 evaluations, about 3 s).
+  - 0 check violations.
+  - Nominal design: Q 126k, ER 54 dB, FSR 7.34 nm.
+  - The step 9 default design yields 0 % against the same spec.
+- **Reproducibility:** the same seed gives the same design and yield; this
+  is tested.
+
+#### 5. Skipped Checks
+- None beyond step 9's: no foundry DRC deck, and no Docker.
+
+#### 6. Assumptions and Risks
+- **Yield depends on the assumed variation.** It is a relative ranking of
+  designs, not a predicted fab yield, until CORNERSTONE measurements give
+  the real spreads.
+- **No bend-radiation loss in the model.** With the PDK's 5 µm floor the
+  radius goes to its bound (flagged in `parameters_at_bounds`). The demo
+  uses a 10 µm floor (cspdk's default radius) for that reason.
+- **Resonance wavelength is not optimised.** It varies by more than an FSR
+  across a chip, so it needs thermal tuning or the step 8 spatial model.
+
+---
+
+## Branch `feature/variability`: step 8
+
+### 1. Summary
+This branch adds cross-die variability analysis on real data. The IME
+wafer from the OE 2017 paper (2074 racetracks on 34 dies, approved 489 MB
+download) is ingested next to chip 10, with its second measurement run as
+a repeatability set.
+
+- **Mode assignment:** each device gets the same resonance mode. The mode
+  window is centred on the data's own cluster.
+- **Geometry:** the paper's sensitivities turn (Δn_g, Δλ) into width and
+  height deviations. The wafer means reproduce the paper's Table 1:
+  Δw 7.74 nm (paper 7.71) and Δh −1.59 nm (paper −1.72).
+- **Spatial model:** a Gaussian process with a kernel shared across dies
+  cuts held-out λ_res error from 2.42 nm (wafer mean) to 0.68 nm, with
+  calibrated 95 % intervals (coverage 0.953).
+- **Correlation length:** 4.6 mm, inside the 4–5 mm range the literature
+  reports.
+- **Yield:** Monte Carlo yield on held-out dies agrees within its
+  die-clustered error.
+
+**Plan change:** the step's success criterion, predicting λ_res within a
+linewidth, cannot be met on these chips. Neighbouring devices differ by
+6–11 linewidths, and that variation is fabrication, not noise:
+measurements repeat to 3 pm.
+
+### 2. Files Changed
+- **New:**
+  - `optimization/variability.py`: reference mode, mode frame, variance
+    components, semivariogram, shared-kernel GP, spatial hold-out, Monte
+    Carlo yield and repeatability.
+  - `configs/specs/ubc_racetrack_check.json`
+  - `tests/test_variability.py` (7 tests) and `tests/test_fitting.py`
+    (2 tests). New tests were also added to `test_ubc_adapter.py`,
+    `test_characterization.py` and `test_cli.py`.
+- **Modified:**
+  - `ubc_sip_variability.py`: `read_wafer_archive` (both runs; keeps the
+    latest repeat of a device within a run).
+  - `preprocessing.py`: `usable_band`.
+  - `pipeline.py`:
+    - `usable_band_db` and `workers` options.
+    - Normalisation failures are recorded per device.
+    - `DeviceAnalysis.spectrum` is now optional.
+  - `parameter_extraction.py`: numerically failed dip fits are skipped.
+  - `fitting.py`: a non-finite Jacobian gives NaN covariance.
+  - `cli.py`: `variability`, `ingest-ubc --second-run`,
+    `--usable-band-db`, `--workers`.
+  - `Makefile`: `ubc-wafer-data`, `ubc-wafer-analysis`, `WORKERS`, and a
+    12 dB band in `ubc-analysis`.
+  - `README.md` and the plan.
+
+### 3. Behavior Changes
+- **Usable band:** `analyze` defaults are unchanged (whole sweep, one
+  process). `make ubc-analysis` now analyses a 12 dB usable band and also
+  runs `variability`. For chip 10:
+  - characterised devices: 366 → 370;
+  - held-out loss reduction: 51 % → 49 %;
+  - held-out n_g, Q and coupling reductions: about the same.
+- **Batch robustness:** three numerical failure modes that used to abort a
+  whole batch are now per-device or per-dip outcomes. One wafer device in
+  500 had crashed the full analysis.
+- **API:** `DeviceAnalysis.spectrum` may be `None` when normalisation
+  failed. The only caller already handles only successful devices.
+- `make demo` output is unchanged.
+
+### 4. Verification
+- **`make check`** (layout environment): Ruff clean, mypy (strict) clean
+  on 45 files, all 67 tests pass.
+- **Core environment:** mypy clean; tests pass, and the 2 layout modules
+  skip.
+- **`make ubc-wafer-analysis WORKERS=16`** (45 s for both runs):
+  - Run 1: 2057/2074 characterised (99.2 %).
+  - Held-out dies: n_g −67 %, loss −58 %, Q −74 %, t −46 %.
+  - Geometry, variance components, spatial hold-out, yield and
+    repeatability are in the plan, step 8.
+- **`make ubc-analysis`:** 370/371 devices; the chip 10 GP gives 1.20 nm
+  against 2.77 nm for the chip mean (coverage 0.924).
+- **Docker** (now available): `docker build` succeeds (987 MB image), and
+  `--help` and a 6-device `demo` run inside the container.
+- **Tests on synthetic racetracks** with known Δw and Δh:
+  - Modes are recovered across the window edge that broke
+    nearest-to-nominal assignment.
+  - Δw is recovered within 1 nm and Δh within 0.5 nm.
+  - A die temperature offset of 0.05 nm is recovered within 0.01 nm.
+
+### 5. Skipped Checks
+- **The other UBC chips** (`SiEPIC_A1_371_Rings_New`, `A1S3Chip13_*`, about
+  1.2 GB): not needed for this step's results.
+- **Die positions on the wafer:** not in the archive, so there is no
+  wafer-scale spatial model.
+
+### 6. Assumptions and Risks
+- **The sensitivities are the paper's simulations** for 500 × 220 nm.
+  Chip 10 maps to Δw ≈ −32 nm, outside their ±20 nm validity, so its
+  Δw and Δh are flagged, not reported as widths.
+- **Loss repeats only to 4.1 dB/cm,** so measured loss spreads include
+  substantial measurement noise.
+- **The 12 dB usable band** was chosen on the same data. The plateau runs
+  from 10 to 15 dB on both datasets, so the selection risk is low.
+- **All statistics are IME A\*STAR process data.** They show the method,
+  not CORNERSTONE values; the step 10 default variation is still an
+  assumption.
+
+---
+
 ## Next steps
 
-Steps 8–13, their completion criteria and the schedule are in
-`IMPLEMENTATION_PLAN.md`.
+Completion criteria and the schedule are in `IMPLEMENTATION_PLAN.md`. In
+order:
+
+1. **Step 11, benchmarks, HTML reports and run directories.** These should
+   cover the demo, the UBC chip and wafer analyses, `layout-demo` and
+   `design-demo`. Docker now builds, and Step 11 can add a layout-extra
+   image.
+2. **Steps 12–13:** the orchestrator, then the application package.
+
+Open items carried forward:
+- Bend-radiation loss is missing from the design model.
+- Resonance wavelength is not optimised: it needs a tuning-range budget
+  of a few nm (step 8).
+- There is no foundry DRC deck.
+- Loss repeatability is poor.
