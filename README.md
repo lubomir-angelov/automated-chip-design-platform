@@ -32,7 +32,28 @@ run directory under `experiments/benchmarks/`, which records the config,
 git SHA, package versions, input and dataset hashes, metrics and acceptance
 results, and writes a self-contained `report.html` (also copied to
 `reports/`). `photonic-eng compare-runs REF RUN` checks that two runs agree
-within the suite's tolerance.
+within the suite's tolerance. `docs/reports/acceptance.html` is a
+published copy of an acceptance run, served by GitHub Pages when Pages is
+set to deploy from the `/docs` folder (at `<pages-url>/reports/acceptance.html`).
+
+### Orchestrator
+
+The platform's commands are typed tools, usable directly or by an LLM agent
+through any OpenAI-compatible endpoint (e.g. a local vLLM or Ollama serving
+Qwen):
+
+```bash
+photonic-eng tool                       # list the tools and their arguments
+photonic-eng tool layout_ring --args '{"radius_um": 10, "gap_um": 0.27}'
+
+export PHOTONIC_LLM_BASE_URL=http://localhost:11434/v1  PHOTONIC_LLM_MODEL=qwen2.5:14b-instruct
+photonic-eng orchestrate "Check whether the wafer dies meet ubc_racetrack_check and summarise"
+```
+
+Tools that process measured data ask for approval on the terminal (or
+take `--approve-all`). Each run writes `transcript.json` (every tool call
+and result) and `summary.md` to its workspace under
+`experiments/orchestrator/`.
 
 The demo uses **synthetic** spectra only; its output is not a measured
 result. The UBC data was fabricated by IME A*STAR (not CORNERSTONE); results
@@ -77,7 +98,7 @@ src/photonic_engineering/
 ├── benchmarks/              suites, run directories, metrics, HTML report
 ├── design/planar_pic/       CORNERSTONE ring cell, GDS + manifest
 ├── manufacturing/foundry_pdk/ cspdk Si220 identity, KLayout checks
-├── orchestrator/            (planned: LLM tool-calling agent)
+├── orchestrator/            typed tools, OpenAI-compatible LLM agent
 ├── pipeline.py              per-device and per-dataset analysis
 ├── fitting.py               least-squares covariance helpers
 └── cli.py                   `photonic-eng` entry point

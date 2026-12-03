@@ -10,8 +10,8 @@ this report records the outcome of each branch.
 | `feature/next_steps` (merged in PR #2) | 6–7 | ✅ |
 | `feature/gds_pdk_design_integration` | 9–10 | ✅ |
 | `feature/variability` (merged in PR #4) | 8 | ✅ |
-| `feature/benchmarks_and_orchestrator` | 11 | ✅ (12 next) |
-| next | 12–13 | ⬜ (see the plan) |
+| `feature/benchmarks_and_orchestrator` | 11–12 | ✅ 11, 🔄 12 (needs a real-model run) |
+| next | 13 | ⬜ (see the plan) |
 
 All figures below come from runs on 2 Dec 2026, with Python 3.13 and the
 versions pinned in `requirements.txt`. Steps 9–10 need the optional
@@ -537,15 +537,101 @@ Building this exposed a reproducibility defect (see 3).
 
 ---
 
+### Step 12: orchestrator
+
+#### 1. Summary
+The platform's commands are now ten typed tools. People can call them
+directly (`photonic-eng tool`), and an LLM agent can call them
+(`photonic-eng orchestrate`) through any OpenAI-compatible endpoint, such
+as a local Qwen. Each tool runs its command in a separate process and
+returns the step 11 metrics. Tools that process measured data need
+operator approval. Every agent run leaves a transcript of each call and
+its result beside the summary.
+
+**Open:** no LLM endpoint was reachable, so the agent was tested with a
+scripted model and an HTTP stub, not a real model.
+
+#### 2. Files Changed
+- **New:**
+  - `orchestrator/tools.py`, `orchestrator/llm.py` and
+    `orchestrator/agent.py`.
+  - `tests/test_orchestrator.py` (13 tests).
+  - `docs/reports/acceptance.html`: the published acceptance report, to
+    be served by GitHub Pages.
+- **Modified:**
+  - `benchmarks/runner.py`: `run_stage` and `stage_dir` are public and
+    take seed and workers directly. Benchmark behaviour is unchanged.
+  - `benchmarks/report.py`: honours a viewer's `data-theme` as well as
+    the OS dark mode.
+  - `cli.py`: new `tool` and `orchestrate` commands.
+  - `README.md` and the plan.
+
+#### 3. Behavior Changes
+- **New commands:**
+  - `tool` exits 1 on an error or a failed stage.
+  - `orchestrate` exits 1 with the endpoint's status if the LLM is
+    unreachable or misconfigured.
+- **Safety:**
+  - Output paths are never the model's choice.
+  - Spec and suite names must name files in their directories.
+  - Ingestion is limited to the two known archives, with their SHA-256
+    checked.
+  - Without a terminal, tools that need approval are denied unless the
+    operator passes `--approve-all`.
+- **No new dependency:** the client uses `urllib`.
+
+#### 4. Verification
+- **`make check`:** Ruff clean, mypy (strict) clean on 55 files, 91 tests
+  pass.
+- **The tests cover:**
+  - schemas and handlers for every tool;
+  - rejected calls: unknown tool, bad or extra arguments, bad JSON, path
+    traversal, denied approval;
+  - an agent run over real `list_specs`, synthetic-demo and denied
+    `analyze_dataset` calls, with its transcript;
+  - the step-budget summary;
+  - the wire format against a local HTTP server: path, bearer header,
+    tools;
+  - errors that never contain the URL, and a key that never appears in
+    `repr`.
+- **Manual `photonic-eng tool` calls, without an LLM:**
+  - `list_datasets` lists the three IME A*STAR datasets with their
+    spectra counts.
+  - `layout_ring` reproduces GDS SHA-256 `a04a6b…` with 0 violations.
+  - `run_synthetic_demo` ran.
+  - `analyze_dataset` was denied without approval.
+  - A traversing spec name was rejected.
+
+#### 5. Skipped Checks
+- **An agent run against a real model:** no endpoint was reachable
+  (nothing on `localhost:11434` or `:8000`, no `PHOTONIC_LLM_*` set).
+  To run one:
+
+  ```
+  PHOTONIC_LLM_BASE_URL=… PHOTONIC_LLM_MODEL=… photonic-eng orchestrate "…"
+  ```
+
+#### 6. Assumptions and Risks
+- **The endpoint must support native tool calling.** Qwen does through
+  vLLM (`--enable-auto-tool-choice`) and recent Ollama. Calls emitted as
+  plain text are not parsed.
+- **Numbers in summaries:** the summary may only quote tool results, but
+  nothing enforces this. The transcript is the check.
+- **The published report records "uncommitted changes":** it was run
+  before step 11 was committed. A rerun after committing gives a clean
+  code version.
+
+---
+
 ## Next steps
 
 Completion criteria and the schedule are in `IMPLEMENTATION_PLAN.md`. In
 order:
 
-1. **Step 12, the orchestrator:** expose the commands as typed tools. The
-   benchmark runner is a ready tool for "run and report". Layout tools need
-   process isolation (step 11, finding 1).
-2. **Step 13:** the application package, linking the acceptance report.
+1. **Finish step 12:** run `orchestrate` against a real Qwen endpoint and
+   record a transcript as the demonstration.
+2. **Step 13:** the application package, linking
+   `docs/reports/acceptance.html` once GitHub Pages serves it.
 
 Open items carried forward:
 - Bend-radiation loss is missing from the design model.

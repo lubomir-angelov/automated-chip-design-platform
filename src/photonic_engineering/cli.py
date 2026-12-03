@@ -4,6 +4,7 @@ import argparse
 import dataclasses
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,6 +42,7 @@ from photonic_engineering.verification.specification import (
 if TYPE_CHECKING:  # the layout extra is optional at run time
     from photonic_engineering.benchmarks.metrics import MetricDifference
     from photonic_engineering.design.planar_pic.ring import RingLayout
+    from photonic_engineering.orchestrator.tools import Approver
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +534,101 @@ def compare_runs(
     return len(differences)
 
 
+def _approver(approve_all: bool) -> "Approver":
+    """Approves everything, or asks on an interactive terminal; else denies."""
+    import sys
+
+    def approve(name: str, arguments: Mapping[str, object]) -> bool:
+        if approve_all:
+            return True
+        if not sys.stdin.isatty():
+            print(f"Denied {name}: needs approval (rerun with --approve-all).")
+            return False
+        answer = input(
+            f"Approve {name} {json.dumps(dict(arguments))}? "
+            "It processes measured data. [y/N] "
+        )
+        return answer.strip().lower() in ("y", "yes")
+
+    return approve
+
+
+def _workspace(path: Path | None) -> Path:
+    if path is not None:
+        return path
+    from datetime import UTC, datetime
+
+    return (
+        Path("experiments/orchestrator") / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    )
+
+
+def call_tool(
+    name: str | None,
+    arguments: str,
+    workspace: Path,
+    registry: Path,
+    workers: int,
+    approve_all: bool,
+) -> bool:
+    """Runs one orchestrator tool without an LLM, or lists the tools.
+
+    Returns:
+        Whether the call succeeded (no error, status ok if any).
+    """
+    from photonic_engineering.orchestrator.tools import Toolbox
+
+    toolbox = Toolbox(workspace, registry, workers)
+    if name is None:
+        for schema in toolbox.schemas():
+            function = schema["function"]
+            print(f"{function['name']}: {function['description']}")
+            properties = function["parameters"].get("properties", {})
+            for key, spec in properties.items():
+                print(
+                    f"    {key}: {spec.get('description', spec.get('type', ''))}"
+                )
+        return True
+    result = toolbox.call(name, arguments, _approver(approve_all))
+    print(json.dumps(result, indent=2, default=str))
+    return "error" not in result and result.get("status", "ok") == "ok"
+
+
+def orchestrate(
+    goal: str,
+    workspace: Path,
+    registry: Path,
+    workers: int,
+    max_steps: int,
+    approve_all: bool,
+) -> None:
+    """Lets an LLM (``PHOTONIC_LLM_*``) plan and call tools for ``goal``.
+
+    Writes ``transcript.json`` and ``summary.md`` to ``workspace`` and
+    prints the summary.
+    """
+    from photonic_engineering.orchestrator.agent import run_agent
+    from photonic_engineering.orchestrator.llm import OpenAICompatibleClient
+    from photonic_engineering.orchestrator.tools import Toolbox
+
+    client = OpenAICompatibleClient.from_env()
+    toolbox = Toolbox(workspace, registry, workers)
+    run = run_agent(
+        goal,
+        client,
+        toolbox,
+        _approver(approve_all),
+        max_steps,
+        on_call=lambda c: print(
+            f"[{c.step}] {c.tool} {json.dumps(c.arguments, default=str)} -> "
+            f"{c.result.get('error') or c.result.get('status', 'ok')} "
+            f"({c.seconds:.1f} s)"
+        ),
+    )
+    print(f"\n{run.summary}\n")
+    print(f"Transcript and summary in {workspace}/ ({run.stopped}).")
+
+
 def _print_differences(differences: "list[MetricDifference]") -> None:
     if not differences:
         print("\nReproduced: every metric agrees with the reference run.")
@@ -698,6 +795,41 @@ def main(argv: list[str] | None = None) -> None:
     )
     compare.add_argument("--atol", type=float)
 
+    def add_tool_options(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            "--workspace",
+            type=Path,
+            help="Output directory (default experiments/orchestrator/<time>).",
+        )
+        command.add_argument(
+            "--registry", type=Path, default=Path("experiments/ubc_registry")
+        )
+        command.add_argument("--workers", type=int, default=8)
+        command.add_argument(
+            "--approve-all",
+            action="store_true",
+            help="Approve every call that processes measured data "
+            "(otherwise asked interactively, or denied).",
+        )
+
+    tool = commands.add_parser(
+        "tool", help="Run one orchestrator tool without an LLM, or list them."
+    )
+    tool.add_argument("name", nargs="?", help="Omit to list the tools.")
+    tool.add_argument(
+        "--args", default="{}", help="Tool arguments as a JSON object."
+    )
+    add_tool_options(tool)
+
+    agent = commands.add_parser(
+        "orchestrate",
+        help="Let an LLM plan and call the tools for a goal "
+        "(PHOTONIC_LLM_BASE_URL, PHOTONIC_LLM_MODEL).",
+    )
+    agent.add_argument("goal")
+    agent.add_argument("--max-steps", type=int, default=12)
+    add_tool_options(agent)
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
@@ -745,6 +877,33 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(str(error))
         if failures:
             raise SystemExit(1)
+        return
+    if args.command == "tool":
+        if not call_tool(
+            args.name,
+            args.args,
+            _workspace(args.workspace),
+            args.registry,
+            args.workers,
+            args.approve_all,
+        ):
+            raise SystemExit(1)
+        return
+    if args.command == "orchestrate":
+        from photonic_engineering.orchestrator.llm import LLMError
+
+        try:
+            orchestrate(
+                args.goal,
+                _workspace(args.workspace),
+                args.registry,
+                args.workers,
+                args.max_steps,
+                args.approve_all,
+            )
+        except LLMError as error:
+            print(f"photonic-eng orchestrate: {error}")
+            raise SystemExit(1) from None
         return
     if args.command == "compare-runs":
         try:

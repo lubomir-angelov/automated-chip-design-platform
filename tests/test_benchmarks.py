@@ -100,7 +100,7 @@ def test_stage_argv_adds_runner_options_and_keeps_explicit_ones() -> None:
             ],
         )
     )
-    argv = stage_argv(suite.stages[0], suite, Path("run"))
+    argv = stage_argv(suite.stages[0], Path("run"), suite.seed, suite.workers)
     assert argv == [
         "analyze",
         "--registry", "reg",

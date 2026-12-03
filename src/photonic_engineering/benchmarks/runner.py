@@ -123,14 +123,17 @@ def run_suite(
     run_dir = _new_run_dir(runs_root, suite.name, started)
     logger.info("Benchmark %s: run directory %s", suite.name, run_dir)
 
-    outcomes = [_run_stage(stage, suite, run_dir) for stage in suite.stages]
+    outcomes = [
+        run_stage(stage, run_dir, suite.seed, suite.workers)
+        for stage in suite.stages
+    ]
     metrics: dict[str, StageMetrics] = {}
     for stage, outcome in zip(suite.stages, outcomes, strict=True):
         if outcome.status == "skipped" or stage.command == "ingest-ubc":
             continue
         try:
             metrics[stage.name] = stage_metrics(
-                stage.command, _stage_dir(run_dir, stage)
+                stage.command, stage_dir(run_dir, stage)
             )
         except (OSError, KeyError, ValueError) as error:
             logger.warning("No metrics for stage %s: %s", stage.name, error)
@@ -206,20 +209,26 @@ def compare_runs(
     )
 
 
-def stage_argv(stage: Stage, suite: BenchmarkSuite, run_dir: Path) -> list[str]:
-    """The ``photonic-eng`` arguments that run ``stage`` inside ``run_dir``."""
+def stage_argv(
+    stage: Stage, run_dir: Path, seed: int, workers: int
+) -> list[str]:
+    """The ``photonic-eng`` arguments that run ``stage`` inside ``run_dir``.
+
+    ``seed`` and ``workers`` apply to commands that take them, unless the
+    stage sets them itself.
+    """
     argv: list[str] = [stage.command]
     if stage.command == "ingest-ubc":
         argv.append(str(stage.inputs[0].path))
     if stage.command in REGISTRY_COMMANDS:
         argv += ["--registry", str(_registry(stage, run_dir))]
     if stage.command != "ingest-ubc":
-        argv += ["--output", str(_stage_dir(run_dir, stage))]
+        argv += ["--output", str(stage_dir(run_dir, stage))]
     defaults: dict[str, int] = {}
     if stage.command in SEEDED_COMMANDS:
-        defaults["seed"] = suite.seed
+        defaults["seed"] = seed
     if stage.command in PARALLEL_COMMANDS:
-        defaults["workers"] = suite.workers
+        defaults["workers"] = workers
     for key, value in (defaults | stage.args).items():
         if value is True:
             argv.append(f"--{key}")
@@ -228,10 +237,16 @@ def stage_argv(stage: Stage, suite: BenchmarkSuite, run_dir: Path) -> list[str]:
     return argv
 
 
-def _run_stage(
-    stage: Stage, suite: BenchmarkSuite, run_dir: Path
+def run_stage(
+    stage: Stage, run_dir: Path, seed: int, workers: int
 ) -> StageOutcome:
-    argv = stage_argv(stage, suite, run_dir)
+    """Runs one stage as a ``photonic-eng`` process inside ``run_dir``.
+
+    Writes the command's outputs to ``stage_dir(run_dir, stage)`` and its
+    console output to ``run_dir/logs/<stage>.log``. Never raises for a
+    failing command: the outcome records it.
+    """
+    argv = stage_argv(stage, run_dir, seed, workers)
 
     def outcome(
         status: StageStatus,
@@ -300,7 +315,7 @@ def _dataset_fingerprints(
     datasets: defaultdict[Path, set[str]] = defaultdict(set)
     for stage in suite.stages:
         if stage.command in REGISTRY_COMMANDS and stage.command != "ingest-ubc":
-            names = _analysed_datasets(_stage_dir(run_dir, stage))
+            names = _analysed_datasets(stage_dir(run_dir, stage))
             datasets[_registry(stage, run_dir)] |= names
     fingerprints = {}
     for root, names in datasets.items():
@@ -390,7 +405,8 @@ def _new_run_dir(runs_root: Path, suite: str, started: datetime) -> Path:
     raise FileExistsError(f"Too many runs named {stem} in {runs_root}.")
 
 
-def _stage_dir(run_dir: Path, stage: Stage) -> Path:
+def stage_dir(run_dir: Path, stage: Stage) -> Path:
+    """Directory that receives a stage's own outputs."""
     return run_dir / "stages" / stage.name
 
 

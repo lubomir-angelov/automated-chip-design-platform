@@ -52,7 +52,7 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 | 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ✅ |
 | 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ✅ |
 | 11 | Benchmarks, HTML reports, reproducibility | `benchmarks/`, `reports/`, `cli.py` | P0 | ✅ |
-| 12 | AI orchestrator (tool-calling agent) | `orchestrator/` | P1 | ⬜ |
+| 12 | AI orchestrator (tool-calling agent) | `orchestrator/` | P1 | 🔄 |
 | 13 | Application package | `docs/` | — | ⬜ |
 
 ### 0. Repository foundation ✅
@@ -456,11 +456,61 @@ Findings:
    4.1 dB/cm repeatability (step 8), and self-coupling on the wafer by the
    prior-dependent branch. The targets were left at the plan's 50 %.
 
-### 12. AI orchestrator
+### 12. AI orchestrator 🔄
 
 - Expose steps 3–11 as typed tool functions; an LLM agent (local Qwen or an
   existing endpoint, configured by environment variables) plans and calls
   them and writes a narrative summary. The tools are usable without the LLM.
+
+Built (2 Dec 2026). The step stays open until it has run against a real
+model:
+
+- **`orchestrator/tools.py`, 10 tools** with pydantic inputs (their JSON
+  schema is the LLM's tool definition):
+  - `list_datasets`, `list_specs` and `list_suites`;
+  - `ingest_ubc`, limited to the two known archives, SHA-256 checked;
+  - `run_synthetic_demo`, `analyze_dataset` and `analyze_variability`;
+  - `layout_ring` and `design_ring`;
+  - `run_benchmark`.
+- **How a tool runs:** each command runs as a separate process through
+  the benchmark runner's `run_stage`, as step 11 finding 1 requires.
+  It returns the step 11 metrics, so the agent and the benchmarks report
+  the same numbers.
+- **Outputs:** the caller never chooses an output path. Spec and suite
+  names must name files in `configs/specs/` and `benchmarks/`.
+  Synthetic demos use a registry inside the workspace, so they never mix
+  with measurements.
+- **Approval gate:** `ingest_ubc`, `analyze_*` and `run_benchmark`
+  process measured data, so the operator approves each call. The
+  operator answers interactively or passes `--approve-all`. Without a
+  terminal, these calls are denied. A denied call is reported back to the
+  model as an error, not raised.
+- **`orchestrator/llm.py`:** an OpenAI-compatible `chat/completions` client
+  on the standard library, so it needs no new dependency. It works with
+  vLLM, Ollama, llama.cpp and LM Studio serving Qwen. It is configured by
+  `PHOTONIC_LLM_BASE_URL`, `PHOTONIC_LLM_MODEL`, `PHOTONIC_LLM_API_KEY`
+  and `PHOTONIC_LLM_TIMEOUT_S`. Errors carry the HTTP status, never the
+  URL or the key.
+- **`orchestrator/agent.py`:** the agent loop. The system prompt states the
+  provenance rules and allows numbers only from tool results. Each run
+  writes `transcript.json` (every call, its arguments, result and time)
+  and `summary.md`. When the step budget runs out, the agent asks the
+  model for a summary without tools.
+- **CLI:**
+  - `photonic-eng tool [NAME] --args JSON`: lists the tools, or runs one
+    without an LLM.
+  - `photonic-eng orchestrate "GOAL"`: runs the agent.
+
+Still open:
+
+- **A run against a real model.** Tested so far:
+  - a scripted model that drives real tool calls;
+  - an HTTP stub that checks the wire format.
+
+  No endpoint was reachable in development.
+- **Tool calling on Qwen:** models served without native tool calling
+  (some Ollama templates) put the calls in the message text. The client
+  does not parse those.
 
 ### 13. Application package
 
@@ -495,4 +545,5 @@ Findings:
 Steps 9–10 were done before step 8, on branch
 `feature/gds_pdk_design_integration`. Step 8 followed on
 `feature/variability`. Step 11 was done on
-`feature/benchmarks_and_orchestrator`; step 12 is next.
+`feature/benchmarks_and_orchestrator`, where step 12 is built and
+awaits a run against a real model.
