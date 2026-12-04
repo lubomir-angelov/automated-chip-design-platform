@@ -441,7 +441,9 @@ Limits:
 
 Every value matches the step 6–10 results. Two full reruns reproduced all
 metrics of all 10 stages with no difference, on the same dataset
-fingerprints (chip 10: 371 spectra; wafer: 2074 + 244).
+fingerprints (chip 10: 371 spectra; wafer: 2074 + 244). A third run on
+3 Dec, from the clean commit `26043c7`, again matched every metric; its
+report is `docs/reports/acceptance.html`.
 
 Findings:
 
@@ -450,7 +452,7 @@ Findings:
    (`c3c89b…`) from the same design written alone (`857d1c…`), presumably
    from gdsfactory's process-wide cell state. Stages now run as separate
    processes and reproduce the standalone hashes (`a04a6b…`, `857d1c…`).
-   Step 12 must also isolate layout tools that run in the same process.
+   The step 12 tools reuse the same subprocess runner.
 2. **The two failing targets are real, not noise**: they are
    deterministic and match earlier runs. Loss on chip 10 is limited by its
    4.1 dB/cm repeatability (step 8), and self-coupling on the wafer by the
@@ -462,8 +464,9 @@ Findings:
   existing endpoint, configured by environment variables) plans and calls
   them and writes a narrative summary. The tools are usable without the LLM.
 
-Built (2 Dec 2026). The step stays open until it has run against a real
-model:
+Built on 2 Dec 2026 on the step 11 branch. The step stays open until it
+has run against a real model, which follows on a separate branch. What is
+built:
 
 - **`orchestrator/tools.py`, 10 tools** with pydantic inputs (their JSON
   schema is the LLM's tool definition):
@@ -545,5 +548,5 @@ Still open:
 Steps 9–10 were done before step 8, on branch
 `feature/gds_pdk_design_integration`. Step 8 followed on
 `feature/variability`. Step 11 was done on
-`feature/benchmarks_and_orchestrator`, where step 12 is built and
-awaits a run against a real model.
+`feature/benchmarks_and_orchestrator`, which also carries the step 12
+tools and agent. The real-model run of step 12 follows on its own branch.
