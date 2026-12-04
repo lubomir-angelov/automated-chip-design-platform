@@ -10,7 +10,7 @@ this report records the outcome of each branch.
 | `feature/next_steps` (merged in PR #2) | 6–7 | ✅ |
 | `feature/gds_pdk_design_integration` | 9–10 | ✅ |
 | `feature/variability` (merged in PR #4) | 8 | ✅ |
-| `feature/benchmarks_and_orchestrator` | 11–12 | ✅ 11, 🔄 12 (needs a real-model run) |
+| `feature/benchmarks_and_orchestrator` | 11–12 | ✅ 11, 🔄 12 (built; real-model run on a follow-up branch) |
 | next | 13 | ⬜ (see the plan) |
 
 All figures below come from runs on 2 Dec 2026, with Python 3.13 and the
@@ -617,9 +617,9 @@ scripted model and an HTTP stub, not a real model.
   plain text are not parsed.
 - **Numbers in summaries:** the summary may only quote tool results, but
   nothing enforces this. The transcript is the check.
-- **The published report records "uncommitted changes":** it was run
-  before step 11 was committed. A rerun after committing gives a clean
-  code version.
+- **The published report** (`docs/reports/acceptance.html`) is from the
+  3 Dec rerun on the clean commit `26043c7`. It reproduced every metric
+  of the earlier runs, and 12 of 14 targets pass as before.
 
 ---
 
@@ -628,8 +628,8 @@ scripted model and an HTTP stub, not a real model.
 Completion criteria and the schedule are in `IMPLEMENTATION_PLAN.md`. In
 order:
 
-1. **Finish step 12:** run `orchestrate` against a real Qwen endpoint and
-   record a transcript as the demonstration.
+1. **Finish step 12 (new branch):** run `orchestrate` against a real Qwen
+   endpoint and record a transcript as the demonstration.
 2. **Step 13:** the application package, linking
    `docs/reports/acceptance.html` once GitHub Pages serves it.
 
