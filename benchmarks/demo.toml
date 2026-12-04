@@ -1,0 +1,59 @@
+# Quick benchmark: synthetic data and the CORNERSTONE design flow only.
+# Runs in about a minute and touches no measurement data:
+#   make benchmark-demo
+name = "demo"
+description = "Synthetic multi-die calibration plus the CORNERSTONE ring layout and yield-maximising design. No measured data."
+seed = 0
+workers = 1
+
+[tolerance]
+rtol = 1e-6
+atol = 1e-9
+
+[[stages]]
+name = "synthetic_demo"
+command = "demo"
+description = "6 synthetic dies x 8 rings with a process bias from design intent; held-out dies. Synthetic data, not measurements."
+args = { dies = 6, devices-per-die = 8, spec = "configs/specs/mrr_filter_example.json" }
+
+[[stages]]
+name = "layout"
+command = "layout-ring"
+description = "CORNERSTONE Si220 ring (R = 10 µm, gap 0.27 µm) from cspdk 2.1.0, with its model prediction. Needs the layout extra."
+args = { radius-um = 10, gap-um = 0.27 }
+
+[[stages]]
+name = "design"
+command = "design-ring"
+description = "Radius and gap that maximise the yield of the CORNERSTONE notch spec under an assumed fabrication variation (not CORNERSTONE statistics)."
+args = { spec = "configs/specs/cornerstone_ring_design.json", min-radius-um = 10 }
+
+[[targets]]
+criterion = "Characterisation success (synthetic)"
+quantity = "synthetic_demo.success_rate"
+minimum = 0.95
+
+[[targets]]
+criterion = "Held-out error reduction, n_g (synthetic dies)"
+quantity = "synthetic_demo.holdout.n_group.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Held-out error reduction, loaded Q (synthetic dies)"
+quantity = "synthetic_demo.holdout.loaded_q.reduction"
+minimum = 0.5
+
+[[targets]]
+criterion = "Parameter 95 % confidence intervals reported"
+quantity = "synthetic_demo.ci95_finite_fraction"
+minimum = 0.95
+
+[[targets]]
+criterion = "PDK-based GDSII passes its checks"
+quantity = "layout.drc_violations"
+maximum = 0
+
+[[targets]]
+criterion = "Proposed design passes its checks"
+quantity = "design.drc_violations"
+maximum = 0

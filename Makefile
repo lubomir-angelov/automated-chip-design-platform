@@ -1,7 +1,7 @@
 PYTHON ?= .venv/bin/python
 
 .DEFAULT_GOAL := check
-.PHONY: install install-layout lint format typecheck test check demo ubc-data ubc-wafer-data ubc-analysis ubc-wafer-analysis layout-demo design-demo
+.PHONY: install install-layout lint format typecheck test check demo ubc-data ubc-wafer-data ubc-analysis ubc-wafer-analysis layout-demo design-demo benchmark-demo benchmark
 
 install:  ## Create .venv with pinned dependencies and the package
 	uv venv --allow-existing .venv
@@ -94,3 +94,16 @@ design-demo:  ## Max-yield ring for a spec, with its layout (needs install-layou
 	$(PYTHON) -m photonic_engineering.cli design-ring \
 		--spec configs/specs/cornerstone_ring_design.json --min-radius-um 10 \
 		--output experiments/design
+
+# Benchmark suites (benchmarks/*.toml): each run gets its own directory under
+# experiments/benchmarks/ (config, git SHA, dataset hashes, metrics, logs) and
+# an HTML report in reports/. Pass REFERENCE=<earlier run dir> to check that
+# the run reproduces it; any difference fails the target.
+REFERENCE ?=
+BENCH_REF := $(if $(REFERENCE),--reference $(REFERENCE))
+
+benchmark-demo:  ## Synthetic data + CORNERSTONE design flow (~1 min)
+	$(PYTHON) -m photonic_engineering.cli benchmark benchmarks/demo.toml $(BENCH_REF)
+
+benchmark: ubc-data ubc-wafer-data  ## Acceptance criteria on all datasets (minutes)
+	$(PYTHON) -m photonic_engineering.cli benchmark benchmarks/acceptance.toml $(BENCH_REF)

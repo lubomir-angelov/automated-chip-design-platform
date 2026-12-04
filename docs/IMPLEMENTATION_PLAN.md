@@ -51,8 +51,8 @@ Status: ✅ done · 🔄 in progress · ⬜ not started.
 | 8 | Cross-die variability analysis | `optimization/variability.py` | P1 | ✅ |
 | 9 | CORNERSTONE PDK + GDSFactory ring cell | `manufacturing/foundry_pdk/`, `design/planar_pic/` | P0 | ✅ |
 | 10 | Constrained design optimization | `optimization/inverse_design.py` | P0 | ✅ |
-| 11 | Benchmarks, HTML reports, reproducibility | `benchmarks/`, `reports/`, `cli.py` | P0 | ⬜ |
-| 12 | AI orchestrator (tool-calling agent) | `orchestrator/` | P1 | ⬜ |
+| 11 | Benchmarks, HTML reports, reproducibility | `benchmarks/`, `reports/`, `cli.py` | P0 | ✅ |
+| 12 | AI orchestrator (tool-calling agent) | `orchestrator/` | P1 | 🔄 |
 | 13 | Application package | `docs/` | — | ⬜ |
 
 ### 0. Repository foundation ✅
@@ -394,18 +394,123 @@ Limits:
   across a chip (step 7), so it needs tuning or the step 8 spatial model.
 - JAX gradients were not needed: a 2-D search converges in seconds.
 
-### 11. Benchmarks, HTML reports, reproducibility
+### 11. Benchmarks, HTML reports, reproducibility ✅
 
-- `benchmarks/` scripts produce the acceptance metrics below from a config
-  file and seed; `reports/` holds generated HTML (plots + tables).
-- A run directory stores config, code version (git SHA), dataset hashes and
-  results, so a rerun reproduces results within numerical tolerance.
+- **Suites** are TOML files in `benchmarks/` (`demo.toml`: synthetic data
+  and the CORNERSTONE flow, ~15 s; `acceptance.toml`: all datasets,
+  ~90 s with 8 workers). A suite is a seed, a tolerance, an ordered list of
+  `photonic-eng` commands with their options, and acceptance targets on
+  `<stage>.<metric>` (reusing `Limit`). Each stage states its data's
+  provenance, which the report prints.
+- `benchmarks/` package: `config.py` (validated suite), `runner.py`,
+  `metrics.py` (deterministic metrics per command, comparison, targets),
+  `report.py` (one self-contained HTML file, inline SVG charts beside
+  tables, light/dark).
+- **Run directory** `experiments/benchmarks/<suite>-<UTC time>/`:
+  `run.json` (suite, config SHA-256, git SHA/branch/dirty flag, Python,
+  platform and package versions, per-stage argv, status, time and the
+  SHA-256 of every input file, a fingerprint per dataset over its raw
+  spectra's SHA-256s, acceptance results), `metrics.json`, `logs/`,
+  `stages/<name>/` (the commands' own outputs) and `report.html`, copied to
+  `reports/`.
+- Missing inputs or the absent layout extra skip a stage; an input whose
+  SHA-256 differs from the suite's fails it. Every stage runs in its own
+  process (see finding 1).
+- **Reproducibility:** `photonic-eng compare-runs REF RUN` or
+  `make benchmark REFERENCE=<run dir>` compares every metric with
+  `math.isclose` (rtol 10⁻⁶, atol 10⁻⁹); any difference exits 1. Wall-clock
+  times stay out of the metrics.
+- `make benchmark-demo`, `make benchmark`; both exit 1 if a stage or a
+  target fails.
 
-### 12. AI orchestrator
+#### Results (2 Dec 2026, `acceptance.toml`, seed 0)
+
+12 of 14 targets pass; two held-out reductions fall just short of 50 %:
+
+| Target | Value | |
+| --- | --- | --- |
+| Characterisation success, chip 10 / wafer | 99.7 % / 99.2 % | ✓ |
+| Held-out dies (wafer): n_g, loss, Q | −67 %, −58 %, −74 % | ✓ |
+| Held-out dies (wafer): self-coupling | −46 % | ✗ |
+| Held-out tiles (chip 10): n_g, Q | −87 %, −53 % | ✓ |
+| Held-out tiles (chip 10): loss | −49 % | ✗ |
+| Held-out dies (synthetic): n_g | −51 % | ✓ |
+| Parameter 95 % CIs finite (wafer) | 100 % | ✓ |
+| GP 95 % interval coverage, λ_res (wafer) | 0.953 | ✓ |
+| Layout and proposed design: check violations | 0 and 0 | ✓ |
+
+Every value matches the step 6–10 results. Two full reruns reproduced all
+metrics of all 10 stages with no difference, on the same dataset
+fingerprints (chip 10: 371 spectra; wafer: 2074 + 244).
+
+Findings:
+
+1. **GDS bytes depended on process history.** In one Python process,
+   `design-ring` after `layout-ring` wrote a GDS with a different SHA-256
+   (`c3c89b…`) from the same design written alone (`857d1c…`), presumably
+   from gdsfactory's process-wide cell state. Stages now run as separate
+   processes and reproduce the standalone hashes (`a04a6b…`, `857d1c…`).
+   Step 12 must also isolate layout tools that run in the same process.
+2. **The two failing targets are real, not noise**: they are
+   deterministic and match earlier runs. Loss on chip 10 is limited by its
+   4.1 dB/cm repeatability (step 8), and self-coupling on the wafer by the
+   prior-dependent branch. The targets were left at the plan's 50 %.
+
+### 12. AI orchestrator 🔄
 
 - Expose steps 3–11 as typed tool functions; an LLM agent (local Qwen or an
   existing endpoint, configured by environment variables) plans and calls
   them and writes a narrative summary. The tools are usable without the LLM.
+
+Built (2 Dec 2026). The step stays open until it has run against a real
+model:
+
+- **`orchestrator/tools.py`, 10 tools** with pydantic inputs (their JSON
+  schema is the LLM's tool definition):
+  - `list_datasets`, `list_specs` and `list_suites`;
+  - `ingest_ubc`, limited to the two known archives, SHA-256 checked;
+  - `run_synthetic_demo`, `analyze_dataset` and `analyze_variability`;
+  - `layout_ring` and `design_ring`;
+  - `run_benchmark`.
+- **How a tool runs:** each command runs as a separate process through
+  the benchmark runner's `run_stage`, as step 11 finding 1 requires.
+  It returns the step 11 metrics, so the agent and the benchmarks report
+  the same numbers.
+- **Outputs:** the caller never chooses an output path. Spec and suite
+  names must name files in `configs/specs/` and `benchmarks/`.
+  Synthetic demos use a registry inside the workspace, so they never mix
+  with measurements.
+- **Approval gate:** `ingest_ubc`, `analyze_*` and `run_benchmark`
+  process measured data, so the operator approves each call. The
+  operator answers interactively or passes `--approve-all`. Without a
+  terminal, these calls are denied. A denied call is reported back to the
+  model as an error, not raised.
+- **`orchestrator/llm.py`:** an OpenAI-compatible `chat/completions` client
+  on the standard library, so it needs no new dependency. It works with
+  vLLM, Ollama, llama.cpp and LM Studio serving Qwen. It is configured by
+  `PHOTONIC_LLM_BASE_URL`, `PHOTONIC_LLM_MODEL`, `PHOTONIC_LLM_API_KEY`
+  and `PHOTONIC_LLM_TIMEOUT_S`. Errors carry the HTTP status, never the
+  URL or the key.
+- **`orchestrator/agent.py`:** the agent loop. The system prompt states the
+  provenance rules and allows numbers only from tool results. Each run
+  writes `transcript.json` (every call, its arguments, result and time)
+  and `summary.md`. When the step budget runs out, the agent asks the
+  model for a summary without tools.
+- **CLI:**
+  - `photonic-eng tool [NAME] --args JSON`: lists the tools, or runs one
+    without an LLM.
+  - `photonic-eng orchestrate "GOAL"`: runs the agent.
+
+Still open:
+
+- **A run against a real model.** Tested so far:
+  - a scripted model that drives real tool calls;
+  - an HTTP stub that checks the wire format.
+
+  No endpoint was reachable in development.
+- **Tool calling on Qwen:** models served without native tool calling
+  (some Ollama templates) put the calls in the message text. The client
+  does not parse those.
 
 ### 13. Application package
 
@@ -422,7 +527,7 @@ Limits:
 | Calibration error reduction | ≥ 50 % vs nominal, held-out | steps 5–6, 8 |
 | Statistical evaluation | held-out devices/dies | steps 6, 8 |
 | Uncertainty | parameter 95 % CIs | step 5 |
-| Reproducibility | same config ⇒ same results within tolerance | step 11 |
+| Reproducibility | same config ⇒ same results within tolerance | step 11 ✅ |
 | Layout | ≥ 1 PDK-based GDSII | step 9 |
 | Verification | automated regression tests | all steps |
 
@@ -433,10 +538,12 @@ Limits:
 | 29 Nov – 6 Dec | 0–7 | ✅ done 2 Dec |
 | 7–13 Dec | 8 | ✅ done 2 Dec |
 | 14–20 Dec | 9–10 | ✅ done 2 Dec |
-| 21–27 Dec | 11 | ⬜ |
+| 21–27 Dec | 11 | ✅ done 2 Dec |
 | 28 Dec – 2 Jan | 12, 13 draft | ⬜ |
 | 3–4 Jan | 13, submission | ⬜ |
 
 Steps 9–10 were done before step 8, on branch
 `feature/gds_pdk_design_integration`. Step 8 followed on
-`feature/variability`. Step 11 is next.
+`feature/variability`. Step 11 was done on
+`feature/benchmarks_and_orchestrator`, where step 12 is built and
+awaits a run against a real model.
